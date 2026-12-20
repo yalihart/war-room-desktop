@@ -1,0 +1,34 @@
+War Room desktop: third-party data, fonts, libraries and audio
+
+License: War Room itself is licensed under the GNU General Public License version 3 (GPL-3.0-only); see LICENSE.
+
+Map: Natural Earth (https://www.naturalearthdata.com), public domain, no attribution required; credited here anyway.
+  Layers used: 10m land, 10m lakes, 10m admin-0 countries, 10m admin-0 boundary lines (land), 10m roads,
+  10m rivers + lake centerlines (the Jordan River only), 10m populated places (rank only, no names or points are copied).
+  The source archives are pinned by sha256 in tool/map_build/build_map.py, which clips them to 29.5-41.5E / 26-37N,
+  simplifies them and writes crates/warroom/data/map.bin (the only map data in the program).
+  Country, border and place-name depictions follow Natural Earth's de facto policy and are a drawing aid, not a statement of status.
+
+Map: the place polygons and area outlines are drawn from this product's own catalog (assets/data/polygons.json, cities.json).
+  No GovMap, Survey of Israel or OpenStreetMap data is in the program, and the program makes no map network requests.
+
+Alerts and places: live alerts come from the public Tzofar (Tzeva Adom) alert feed, which carries the alerts published by
+  the Home Front Command (Pikud HaOref). Place names, alert areas, shelter times and place outlines come from the bundled
+  catalog (assets/data/cities.json, assets/data/polygons.json, crates/warroom-core/data/cities_legacy.json), which follows the
+  Home Front Command's alert areas. War Room is an independent client and is not affiliated with the Home Front Command or Tzofar.
+  The alert data and the catalog belong to their publishers.
+
+News (optional, off by default): when the operator switches it on in Settings, the program reads the public pages of the
+  chosen sources (Telegram channels through their public web preview at t.me/s/<channel>, and RSS / Atom feeds) on a timer and
+  shows the posts in a separate window. Nothing is sent to anyone, there is no account and no tracking, and no AI is used:
+  the "Hot" list is a keyword and recency rule. The posts belong to their publishers; the program only displays and links to them.
+  While news is off, the program makes no request other than the alert feed and the update check.
+
+Fonts: IBM Plex Sans Hebrew and IBM Plex Mono (SIL Open Font License 1.1), see crates/warroom/ui/fonts.
+  Copyright IBM Corp. IBM Plex is a trademark of IBM Corp.
+
+User interface toolkit: Slint (https://slint.dev), used under the GNU General Public License version 3.
+  Slint is a trademark of SixtyFPS GmbH.
+
+Audio: assets/sounds holds the alert sounds and the spoken place-name clips (assets/sounds/cities) that the packages ship.
+  Their origin and license are not recorded in this repository, so no license is claimed for them here.

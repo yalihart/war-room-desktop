@@ -1,0 +1,12 @@
+[package]
+name = "warroom-persist"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+warroom-core = { path = "../warroom-core" }
+thiserror = "2"

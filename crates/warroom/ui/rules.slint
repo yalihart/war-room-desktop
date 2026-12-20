@@ -1,0 +1,508 @@
+// The Rules tab: the rule list (drag, keyboard and menu reorder) and the editor's small parts.
+// The rule model is the existing PriorityRule; nothing here invents a field. Rust (rules_ctl.rs) owns the data.
+import { Tokens, Dir } from "tokens.slint";
+import { ThreatGlyph, FocusRing } from "components.slint";
+
+export struct RuleRowData {
+    id: string,
+    n: int,              // position, 1-based: list order is precedence
+    title: string,       // line 1: the name, or what it matches; " •" appended while it has unsaved edits
+    sub: string,         // line 2
+    glyph1: int,         // threat glyph kind for line 2, -1 for none
+    glyph2: int,
+    enabled: bool,
+    draft: bool,         // new, not saved yet
+    can-up: bool,
+    can-down: bool,
+    can-top: bool,
+    locked: bool,        // the nationwide rule: always first, cannot be moved or deleted
+    off: float,          // rows still to travel while a reorder settles (0 at rest)
+    settle: bool,        // true while the shift animates; false when the jump to the old place is made
+}
+
+// A 44 px target around a 36 × 20 switch. Applies at once; never part of Save.
+export component RuleSwitch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    callback toggled(bool);
+    width: Tokens.rule-target; height: Tokens.rule-target;
+    accessible-role: AccessibleRole.switch;
+    accessible-label: label;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(!root.on); }
+    Rectangle {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 36px; height: 20px;
+        border-radius: 10px;
+        background: root.on ? Tokens.accent : transparent;
+        border-width: root.on ? 0px : 1.5px; border-color: Tokens.line-strong;
+        animate background { duration: Tokens.fast; }
+        Rectangle {
+            width: 14px; height: 14px; border-radius: 7px; y: 3px;
+            x: (root.on != Dir.rtl) ? parent.width - self.width - 3px : 3px;
+            background: root.on ? Tokens.accent-ink : Tokens.line-strong;
+            animate x { duration: Tokens.fast; easing: Tokens.ease-out; }
+        }
+    }
+    fs := FocusScope {
+        property <bool> kb;
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.toggled(!root.on); return accept; } reject }
+    }
+    TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { fs.focus(); root.toggled(!root.on); } }
+    FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; radius: 10px; show: fs.has-focus && fs.kb; }
+}
+
+// A 44 px checkbox row: box, threat glyph, name. Used for "Which alerts".
+export component CheckRow inherits Rectangle {
+    in property <string> label;
+    in property <int> kind;
+    in-out property <bool> on;
+    height: Tokens.rule-target;
+    accessible-role: AccessibleRole.checkbox;
+    accessible-label: label;
+    accessible-checked: on;
+    accessible-action-default => { root.on = !root.on; }
+    background: ta.has-hover ? Tokens.hover : transparent;
+    border-radius: Tokens.r-s;
+    animate background { duration: Tokens.fast; }
+    pure function px(x: length, w: length) -> length { Dir.rtl ? root.width - x - w : x }
+    Rectangle {
+        x: px(Tokens.s2, 20px); y: (parent.height - 20px) / 2; width: 20px; height: 20px;
+        border-radius: 4px; border-width: 1.5px; border-color: root.on ? Tokens.accent : Tokens.line-strong;
+        background: root.on ? Tokens.accent : transparent;
+        if root.on: Path {
+            x: 3px; y: 4px; width: 14px; height: 11px; viewbox-width: 14; viewbox-height: 11;
+            stroke: Tokens.accent-ink; stroke-width: 2px; commands: "M 1.5 5.5 L 5 9 L 12.5 1.5";
+        }
+    }
+    ThreatGlyph {
+        x: px(Tokens.s2 + 20px + Tokens.s3, 16px); y: (parent.height - 16px) / 2;
+        kind: root.kind; ink: root.on ? Tokens.text : Tokens.text-2;
+    }
+    Text {
+        x: px(Tokens.s2 + 20px + Tokens.s3 + 16px + Tokens.s3, self.width); width: root.width - (Tokens.s2 + 20px + Tokens.s3 + 16px + Tokens.s3) - Tokens.s2; height: parent.height;
+        text: root.label; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text;
+        vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+    }
+    fs := FocusScope {
+        property <bool> kb;
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.on = !root.on; return accept; } reject }
+    }
+    ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { fs.focus(); root.on = !root.on; } }
+    FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; show: fs.has-focus && fs.kb; }
+}
+
+// "More options": a 44 px header that opens and closes the group under it (the owner shows the group).
+export component DisclosureHead inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> open;
+    height: Tokens.rule-target;
+    accessible-role: AccessibleRole.button;
+    accessible-label: label;
+    accessible-expandable: true;
+    accessible-expanded: open;
+    accessible-action-default => { root.open = !root.open; }
+    pure function px(x: length, w: length) -> length { Dir.rtl ? root.width - x - w : x }
+    Path {
+        x: px(0px, 10px); y: (parent.height - 10px) / 2; width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10;
+        stroke: Tokens.text-2; stroke-width: 1.5px;
+        commands: root.open ? "M 1 3 L 5 7 L 9 3" : Dir.rtl ? "M 7 1 L 3 5 L 7 9" : "M 3 1 L 7 5 L 3 9";
+    }
+    Text {
+        x: px(10px + Tokens.s3, self.width); width: root.width - 10px - Tokens.s3; height: parent.height;
+        text: root.label; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: Tokens.text;
+        vertical-alignment: center; horizontal-alignment: Dir.start;
+    }
+    fs := FocusScope {
+        property <bool> kb;
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.open = !root.open; return accept; } reject }
+    }
+    TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { fs.focus(); root.open = !root.open; } }
+    FocusRing { x: -4px; y: 0px; width: parent.width + 8px; height: parent.height; show: fs.has-focus && fs.kb; }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    in property <bool> focused;     // the keyboard item: hover wash plus a 2 px inset ring
+    callback clicked();
+    height: 36px;
+    border-radius: Tokens.r-s;
+    background: enabled && (mta.has-hover || focused) ? Tokens.hover : transparent;
+    border-width: focused ? Tokens.focus-w : 0px;
+    border-color: Tokens.focus;
+    accessible-role: AccessibleRole.button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Text {
+        x: Tokens.s3; width: parent.width - 2 * Tokens.s3; height: parent.height;
+        text: root.label; font-family: Tokens.font; font-size: Tokens.t-body;
+        color: !root.enabled ? Tokens.disabled : root.danger ? Tokens.bad : Tokens.text;
+        vertical-alignment: center; horizontal-alignment: Dir.start;
+    }
+    mta := TouchArea { enabled: root.enabled; mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}
+
+export component RuleRowView inherits Rectangle {
+    in property <RuleRowData> r;
+    in property <bool> is-selected;
+    in property <bool> kb;          // the list has keyboard focus on this row: a 2 px inset ring
+    in property <int> num: r.n;     // the position shown: the list feeds it from the row's animated place, so it slides with the row
+    in property <bool> menu-open;   // this row's menu is showing
+    in property <bool> refocus;     // the menu closed: focus returns to this row's ⋯
+    in property <int> token;
+    in property <bool> lifted;      // the row being dragged
+    in property <bool> dimmed;      // its place in the list while the lifted copy is elsewhere
+    in property <string> handle-label;
+    in property <string> menu-label;
+    in property <string> enabled-label;
+    callback open();
+    callback menu-request(bool);    // true when it came from the keyboard
+    callback toggled(bool);
+    callback drag-begin();
+    callback drag-move(length);
+    callback drag-end();
+    callback drag-cancel();
+    height: Tokens.rule-row-h;
+    property <bool> hot: rta.has-hover || gta.has-hover || mta.has-hover;
+    changed token => { if (root.refocus) { mfs.focus(); } }
+    pure function px(x: length, w: length) -> length { Dir.rtl ? root.width - x - w : x }
+    // a box that sits `off` from the end edge (the trailing controls)
+    pure function ex(off: length, w: length) -> length { Dir.rtl ? off : root.width - off - w }
+    property <length> lead: 4px + 44px + 28px;           // grip, number
+    property <length> trail: 8px + 44px + 44px + 4px;    // gap, switch, menu
+    property <length> glyph-w: (r.glyph1 >= 0 ? 16px : 0px) + (r.glyph2 >= 0 ? 16px : 0px);
+    background: lifted ? Tokens.raised : is-selected ? Tokens.accent-soft : hot ? Tokens.hover : transparent;
+    drop-shadow-blur: lifted ? 12px : 0px;
+    drop-shadow-offset-y: lifted ? 4px : 0px;
+    drop-shadow-color: #00000066;
+    opacity: dimmed ? 0.4 : 1.0;
+    animate background { duration: Tokens.fast; }
+    accessible-role: AccessibleRole.list-item;
+    accessible-label: "\{root.r.n}. " + root.r.title + ", " + root.r.sub;
+    accessible-item-selected: root.is-selected;
+    accessible-action-default => { root.open(); }
+
+    rta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open(); } }
+
+    // the locked nationwide rule: a lock where the grip is, always shown (it cannot be dragged)
+    if root.r.locked: Path {
+        x: px(4px + 14px, 16px); y: (parent.height - 16px) / 2; width: 16px; height: 16px;
+        viewbox-width: 16; viewbox-height: 16; stroke: Tokens.text-2; stroke-width: 1.5px; fill: transparent;
+        commands: "M 3.5 7.5 L 12.5 7.5 L 12.5 14.5 L 3.5 14.5 Z M 5.5 7.5 L 5.5 5 A 2.5 2.5 0 0 1 10.5 5 L 10.5 7.5";
+    }
+    // grip: six dots, shown on hover, on the selected row and while the list has the keyboard
+    if !root.r.locked: Rectangle {
+        x: px(4px, 44px); width: 44px; height: parent.height;
+        opacity: (root.hot || root.is-selected || root.kb || root.lifted) ? 1.0 : 0.0;
+        animate opacity { duration: Tokens.fast; }
+        for k in 6: Rectangle {
+            x: (parent.width - 9px) / 2 + Math.mod(k, 2) * 6px; y: (parent.height - 13px) / 2 + (k / 2).floor() * 5px;
+            width: 3px; height: 3px; border-radius: 1.5px; background: Tokens.text-3;
+        }
+    }
+    gta := TouchArea {
+        x: px(4px, 44px); width: 44px; height: parent.height;
+        enabled: !root.r.locked;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        accessible-role: AccessibleRole.none;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) { root.drag-begin(); }
+                else if (e.kind == PointerEventKind.up) { root.drag-end(); }
+                else if (e.kind == PointerEventKind.cancel) { root.drag-cancel(); }
+            }
+        }
+        moved => { root.drag-move(self.mouse-y - self.pressed-y); }
+    }
+    // position number: row order IS precedence
+    Text {
+        x: px(4px + 44px, 28px); width: 28px; height: parent.height;
+        text: "\{root.num}"; font-family: Tokens.mono; font-size: Tokens.t-small;
+        color: root.r.enabled ? Tokens.text-2 : Tokens.text-3;
+        vertical-alignment: center; horizontal-alignment: Dir.start;
+    }
+    // line 1 and line 2
+    title-t := Text {
+        x: px(root.lead, self.width); y: 11px; width: root.width - root.lead - root.trail; height: 20px;
+        text: root.r.title; font-family: Tokens.font; font-size: Tokens.rule-title; font-weight: Tokens.w-semibold;
+        color: root.r.enabled ? Tokens.text : Tokens.text-3;
+        vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+    }
+    if root.r.glyph1 >= 0: ThreatGlyph {
+        x: px(root.lead, 12px); y: 35px; width: 12px; height: 12px; kind: root.r.glyph1;
+        ink: root.r.enabled ? Tokens.text-2 : Tokens.text-3;
+    }
+    if root.r.glyph2 >= 0: ThreatGlyph {
+        x: px(root.lead + 16px, 12px); y: 35px; width: 12px; height: 12px; kind: root.r.glyph2;
+        ink: root.r.enabled ? Tokens.text-2 : Tokens.text-3;
+    }
+    sub-t := Text {
+        x: px(root.lead + root.glyph-w, self.width); y: 33px; width: root.width - root.lead - root.glyph-w - root.trail; height: 18px;
+        text: root.r.sub; font-family: Tokens.font; font-size: Tokens.t-small;
+        color: root.r.enabled ? Tokens.text-2 : Tokens.text-3;
+        vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+    }
+    // trailing: the switch, then the menu
+    RuleSwitch {
+        x: ex(4px + 44px, 44px); y: (parent.height - self.height) / 2;
+        on: root.r.enabled; label: root.enabled-label + " " + root.r.title;
+        toggled(v) => { root.toggled(v); }
+    }
+    // ⋯: a tab stop; Enter / Space (or Shift+F10 / Menu) opens the list's menu for this row
+    mfs := FocusScope {
+        x: ex(4px, 44px); y: (parent.height - 44px) / 2; width: 44px; height: 44px;
+        property <bool> ring;
+        focus-gained(r) => { self.ring = r == FocusReason.tab-navigation || r == FocusReason.programmatic; }
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n" || e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift)) { root.menu-request(true); return accept; }
+            reject
+        }
+        FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; show: mfs.has-focus && mfs.ring; }
+    }
+    mta := TouchArea {
+        x: ex(4px, 44px); y: (parent.height - 44px) / 2; width: 44px; height: 44px;
+        mouse-cursor: MouseCursor.pointer;
+        accessible-role: AccessibleRole.button; accessible-label: root.menu-label + " " + root.r.title;
+        accessible-expandable: true; accessible-expanded: root.menu-open;
+        accessible-action-default => { root.menu-request(false); }
+        clicked => { root.menu-request(false); }
+        Rectangle { background: (parent.has-hover || root.menu-open) ? Tokens.hover : transparent; border-radius: Tokens.r-s; }
+        for k in 3: Rectangle {
+            x: (parent.width - 14px) / 2 + k * 5.5px; y: (parent.height - 3px) / 2; width: 3px; height: 3px; border-radius: 1.5px; background: Tokens.text-2;
+        }
+    }
+    // Line 1 or 2 cut off with "…": the whole text appears after a short hover (and while the row has the keyboard)
+    property <bool> cut: title-t.preferred-width > title-t.width || sub-t.preferred-width > sub-t.width;
+    property <bool> tip-on: root.cut && !root.lifted && !root.menu-open && (rta.has-hover || root.kb) && !gta.has-hover && !mta.has-hover;
+    property <bool> tip-up: root.absolute-position.y > 400px;
+    z: root.tip-on ? 5 : 0;
+    tip := Rectangle {
+        property <length> w: Math.min(root.width - 2 * Tokens.s3, 380px);
+        x: px(Tokens.s3, self.width);
+        width: self.w; height: tip-text.preferred-height + 16px;
+        y: root.tip-up ? -self.height - 2px : root.height + 2px;
+        border-radius: Tokens.r-s; background: Tokens.raised; border-width: 1px; border-color: Tokens.line-strong;
+        drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: #00000055;
+        opacity: root.tip-on ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 120ms; delay: root.tip-on ? 500ms : 0ms; }
+        tip-text := Text {
+            x: 10px; y: 8px; width: parent.width - 20px;
+            text: root.r.title + "\n" + root.r.sub; wrap: word-wrap;
+            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text; horizontal-alignment: Dir.start;
+        }
+    }
+    Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+    if root.kb: Rectangle { border-width: Tokens.focus-w; border-color: Tokens.focus; }
+
+}
+
+// The list: rows are 64 px, absolutely placed so a reorder can slide them. Only this scrolls.
+export component RulesList inherits Rectangle {
+    in property <[RuleRowData]> rows;
+    in property <string> selected-id;
+    in property <int> selected-index: -1;
+    in property <string> list-label;
+    in property <string> handle-label;
+    in property <string> menu-label;
+    in property <string> enabled-label;
+    in property <string> t-up;
+    in property <string> t-down;
+    in property <string> t-top;
+    in property <string> t-dup;
+    in property <string> t-del;
+    in property <string> t-del-q;
+    in property <string> t-yes;
+    in property <string> t-no;
+    callback open(string);
+    callback toggled(string, bool);
+    callback move-by(string, int);
+    callback move-top(string);
+    callback duplicate(string);
+    callback remove(string);
+    callback reorder(int, int);
+    out property <int> drag-from: -1;
+    in-out property <int> kb: -1;
+    // the ⋯ menu: one at a time, drawn here so the keyboard owns it
+    in-out property <int> menu-row: -1;      // the row it belongs to, -1 closed
+    in-out property <int> menu-item: -1;     // the keyboard item: 0 up, 1 down, 2 top, 3 duplicate, 4 delete; in the confirm 0 yes, 1 no
+    in-out property <bool> menu-confirm: false;
+    property <string> refocus-id: "";
+    property <int> refocus-token: 0;
+    property <length> drag-dy: 0px;
+    property <length> h: Tokens.rule-row-h;
+    property <int> n: rows.length;
+    property <int> drag-to: root.drag-from < 0 ? -1 : Math.max(0, Math.min(root.n - 1, ((root.drag-from * root.h + root.drag-dy) / root.h + 0.5).floor()));
+    public function focus-list() { fs.focus(); }
+    pure function item-ok(k: int) -> bool {
+        k >= 0 && k < 5 && root.menu-row >= 0 && root.menu-row < root.n
+            && (k == 0 ? root.rows[root.menu-row].can-up : k == 1 ? root.rows[root.menu-row].can-down : k == 2 ? root.rows[root.menu-row].can-top : k == 4 ? !root.rows[root.menu-row].locked : true)
+    }
+    // the next enabled item from `from` in direction d (+1 / -1); stays put at the end, no wrap
+    pure function item-step(from: int, d: int) -> int {
+        item-ok(from + d) ? from + d : item-ok(from + 2 * d) ? from + 2 * d : item-ok(from + 3 * d) ? from + 3 * d : item-ok(from + 4 * d) ? from + 4 * d : from
+    }
+    public function open-menu(i: int, by-key: bool) {
+        if (i < 0 || i >= root.n) { return; }
+        root.kb = i;
+        root.menu-row = i; root.menu-confirm = false;
+        root.menu-item = by-key ? item-step(-1, 1) : -1;
+        menu-fs.focus();
+    }
+    // back = true: focus returns to that row's ⋯ (Esc, or an action that keeps the row); false: to the list
+    public function close-menu(back: bool) {
+        if (root.menu-row < 0) { return; }
+        if (back && root.menu-row < root.n) { root.refocus-id = root.rows[root.menu-row].id; root.refocus-token = root.refocus-token + 1; }
+        else if (!back) { fs.focus(); }
+        root.menu-row = -1; root.menu-confirm = false; root.menu-item = -1;
+    }
+    function activate(k: int) {
+        if (root.menu-row < 0 || root.menu-row >= root.n) { return; }
+        if (root.menu-confirm) {
+            if (k == 0) { root.remove(root.rows[root.menu-row].id); close-menu(false); }
+            else { root.menu-confirm = false; root.menu-item = 4; }
+            return;
+        }
+        if (!item-ok(k)) { return; }
+        if (k == 4) { root.menu-confirm = true; root.menu-item = 1; return; }
+        if (k == 0) { root.move-by(root.rows[root.menu-row].id, -1); }
+        if (k == 1) { root.move-by(root.rows[root.menu-row].id, 1); }
+        if (k == 2) { root.move-top(root.rows[root.menu-row].id); }
+        if (k == 3) { root.duplicate(root.rows[root.menu-row].id); }
+        close-menu(true);
+    }
+    function reveal(i: int) {
+        if (i * root.h < -list.content-y) { list.content-y = -(i * root.h); }
+        else if ((i + 1) * root.h > -list.content-y + list.height) { list.content-y = -((i + 1) * root.h - list.height); }
+    }
+    clip: true;
+    accessible-role: AccessibleRole.list;
+    accessible-label: list-label;
+
+    fs := FocusScope {
+        focus-gained(r) => {
+            if (r == FocusReason.tab-navigation && (root.kb < 0 || root.kb >= root.n)) { root.kb = max(0, root.selected-index); }
+        }
+        key-pressed(e) => {
+            if (root.n == 0) { return reject; }
+            if (root.kb >= root.n) { root.kb = root.n - 1; }
+            if (e.text == Key.UpArrow || e.text == Key.DownArrow) {
+                if (root.kb < 0) { root.kb = max(0, root.selected-index); root.reveal(root.kb); return accept; }
+                if (e.modifiers.alt) {
+                    // Alt+↑ / Alt+↓: move the row with the ring; no wrap. The ring follows it.
+                    if (e.text == Key.UpArrow && root.kb > 0 && root.rows[root.kb].can-up) { root.move-by(root.rows[root.kb].id, -1); root.kb = root.kb - 1; root.reveal(root.kb); }
+                    if (e.text == Key.DownArrow && root.kb < root.n - 1 && root.rows[root.kb].can-down) { root.move-by(root.rows[root.kb].id, 1); root.kb = root.kb + 1; root.reveal(root.kb); }
+                    return accept;
+                }
+                if (e.text == Key.UpArrow) { root.kb = max(0, root.kb - 1); } else { root.kb = min(root.n - 1, root.kb + 1); }
+                root.reveal(root.kb);
+                return accept;
+            }
+            if ((e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift)) && root.kb >= 0) { root.open-menu(root.kb, true); return accept; }
+            if ((e.text == " " || e.text == "\n") && root.kb >= 0) { root.open(root.rows[root.kb].id); return accept; }
+            reject
+        }
+
+        list := Flickable {
+            width: parent.width; height: parent.height;
+            interactive: false;
+            content-width: self.width; content-height: root.n * root.h;
+            for r[i] in root.rows: RuleRowView {
+                x: 0px; y: i * root.h + r.off * root.h; width: list.width;
+                animate y { duration: r.settle ? Tokens.reorder : 0ms; easing: Tokens.ease-in-out; }
+                r: r;
+                is-selected: r.id == root.selected-id;
+                kb: fs.has-focus && root.kb == i;
+                dimmed: false;
+                handle-label: root.handle-label; menu-label: root.menu-label; enabled-label: root.enabled-label;
+                num: Math.max(1, Math.round(self.y / root.h) + 1);
+                menu-open: root.menu-row == i;
+                refocus: r.id == root.refocus-id; token: root.refocus-token;
+                open => { fs.focus(); root.kb = i; root.open(r.id); }
+                menu-request(by-key) => { root.open-menu(i, by-key); }
+                toggled(v) => { root.toggled(r.id, v); }
+                drag-begin => { root.drag-dy = 0px; root.drag-from = i; }
+                drag-move(dy) => { if (root.drag-from == i) { root.drag-dy = dy; } }
+                drag-end => {
+                    if (root.drag-from == i) {
+                        if (root.drag-to != i) { root.reorder(i, root.drag-to); }
+                        root.drag-from = -1; root.drag-dy = 0px;
+                    }
+                }
+                drag-cancel => { root.drag-from = -1; root.drag-dy = 0px; }
+            }
+            // where the dragged row will land
+            if root.drag-from >= 0 && root.drag-to != root.drag-from: Rectangle {
+                y: Math.max(0px, Math.min(root.n * root.h - Tokens.rule-insert, (root.drag-to > root.drag-from ? root.drag-to + 1 : root.drag-to) * root.h - Tokens.rule-insert / 2));
+                x: 0px; width: list.width; height: Tokens.rule-insert; background: Tokens.accent;
+            }
+        }
+    }
+    // the lifted row, above everything
+    if root.drag-from >= 0 && root.drag-from < root.n: RuleRowView {
+        x: 0px; width: root.width;
+        y: root.drag-from * root.h + list.content-y;   // stays in its slot, lifted; the accent line shows where it will land
+        r: root.rows[root.drag-from]; lifted: true; is-selected: false;
+        handle-label: root.handle-label; menu-label: root.menu-label; enabled-label: root.enabled-label;
+    }
+
+    // ---- the menu: a scrim that closes it, then the panel, which sits under the row's ⋯ (above it when low)
+    menu-fs := FocusScope {
+        width: 0px; height: 0px;   // takes focus only when the menu opens; keys come here
+        focus-lost(r) => { if (root.menu-row >= 0) { root.menu-row = -1; root.menu-confirm = false; root.menu-item = -1; } }
+        key-pressed(e) => {
+            if (root.menu-row < 0) { return reject; }
+            if (e.text == Key.Escape) { root.close-menu(true); return accept; }
+            if (e.text == Key.Tab || e.text == Key.Backtab) { return reject; }
+            if (root.menu-confirm) {
+                if (e.text == Key.UpArrow || e.text == Key.LeftArrow || e.text == Key.DownArrow || e.text == Key.RightArrow) { root.menu-item = root.menu-item == 0 ? 1 : 0; return accept; }
+                if (e.text == " " || e.text == "\n") { root.activate(root.menu-item < 0 ? 1 : root.menu-item); return accept; }
+                return accept;
+            }
+            if (e.text == Key.UpArrow) { root.menu-item = root.menu-item < 0 ? item-step(5, -1) : item-step(root.menu-item, -1); return accept; }
+            if (e.text == Key.DownArrow) { root.menu-item = item-step(root.menu-item, 1); return accept; }
+            if (e.text == Key.Home) { root.menu-item = item-step(-1, 1); return accept; }
+            if (e.text == Key.End) { root.menu-item = item-step(5, -1); return accept; }
+            if ((e.text == " " || e.text == "\n") && root.menu-item >= 0) { root.activate(root.menu-item); return accept; }
+            accept
+        }
+    }
+    if root.menu-row >= 0: TouchArea {
+        width: parent.width; height: parent.height;
+        clicked => { root.close-menu(false); }
+    }
+    if root.menu-row >= 0: Rectangle {
+        property <length> mh: root.menu-confirm ? 112px : 191px;
+        property <length> top: root.menu-row * root.h + list.content-y;
+        width: 232px; height: self.mh;
+        x: Dir.rtl ? 4px : root.width - 4px - 232px;
+        y: self.top + 54px + self.mh > root.height ? Math.max(0px, self.top + 44px - self.mh) : self.top + 54px;
+        background: Tokens.raised; border-radius: Tokens.r-m; border-width: 1px; border-color: Tokens.line;
+        drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #00000066;
+        accessible-role: AccessibleRole.list;
+        TouchArea { }
+        if !root.menu-confirm: VerticalLayout {
+            padding: Tokens.s1;
+            MenuItem { label: root.t-up; enabled: root.rows[root.menu-row].can-up; focused: root.menu-item == 0; clicked => { root.menu-item = 0; root.activate(0); } }
+            MenuItem { label: root.t-down; enabled: root.rows[root.menu-row].can-down; focused: root.menu-item == 1; clicked => { root.menu-item = 1; root.activate(1); } }
+            MenuItem { label: root.t-top; enabled: root.rows[root.menu-row].can-top; focused: root.menu-item == 2; clicked => { root.menu-item = 2; root.activate(2); } }
+            Rectangle { height: 1phx + 2px; Rectangle { y: 1px; height: 1phx; background: Tokens.line; } }
+            MenuItem { label: root.t-dup; focused: root.menu-item == 3; clicked => { root.menu-item = 3; root.activate(3); } }
+            MenuItem { label: root.t-del; danger: true; enabled: !root.rows[root.menu-row].locked; focused: root.menu-item == 4; clicked => { root.menu-item = 4; root.activate(4); } }
+        }
+        if root.menu-confirm: VerticalLayout {
+            padding: Tokens.s3; spacing: Tokens.s2; alignment: start;
+            Text { text: root.t-del-q; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Tokens.s2; alignment: start;
+                MenuItem { width: 72px; label: root.t-yes; danger: true; focused: root.menu-item == 0; clicked => { root.menu-item = 0; root.activate(0); } }
+                MenuItem { width: 72px; label: root.t-no; focused: root.menu-item == 1; clicked => { root.menu-item = 1; root.activate(1); } }
+            }
+        }
+    }
+}

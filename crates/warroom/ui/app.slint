@@ -1,0 +1,2135 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Tokens, Os, Dir } from "tokens.slint";
+import { WsLogPanel, WsRow } from "wslog.slint";
+import { NewsWindow, NewsRow } from "news.slint";
+import { WallWindow } from "wall.slint";
+export { NewsWindow, NewsRow, WallWindow, MapMark, MapLegendItem }
+
+// A news source in Settings.
+export struct NewsSourceRow { id: string, name: string, on: bool }
+import { RulesList, RuleRowData, CheckRow, DisclosureHead } from "rules.slint";
+import { Hit, Chip, AlertRow, SideItem, PlaceLine, CardName, Button, Toggle, TextField, Slider, SegmentedControl, Select, CitySearch, CityDropdown, AlertRowExpanded, AlertCard, MapResetButton, FocusRing, MapMarks, MapMark, MapLegendItem, MuteButton, ConnectionStatus, UpdateStatusRow, InlineNote, NavTabs, SectionTitle, SevMarker, ThreatGlyph } from "components.slint";
+
+export { Hit, Chip, AlertRow, SideItem, PlaceLine, CardName, Tokens, Os, Dir, WsRow, RuleRowData }
+
+export global L {
+    in-out property <string> rules-name_ph: "";
+    in-out property <string> rules-empty_body: "";
+    in-out property <string> rules-every: "";
+    in-out property <string> rules-which: "";
+    in-out property <string> rules-need_place: "";
+    in-out property <string> rules-need_area: "";
+    in-out property <string> rules-threats_any: "";
+    in-out property <string> rules-move_top: "";
+    in-out property <string> rules-duplicate: "";
+    in-out property <string> rules-menu: "";
+    in-out property <string> rules-handle: "";
+    in-out property <string> rules-back: "";
+    in-out property <string> rules-advanced: "";
+    in-out property <string> rules-list: "";
+    in-out property <string> rules-select_prompt: "";
+    in-out property <string> wslog-title: "";
+    in-out property <string> wslog-open: "";
+    in-out property <string> wslog-close-log: "";
+    in-out property <string> wslog-copy: "";
+    in-out property <string> wslog-export: "";
+    in-out property <string> wslog-close: "";
+    in-out property <string> wslog-empty: "";
+    in-out property <string> wslog-hint: "";
+    in-out property <string> wslog-expand: "";
+    in-out property <string> sim-what: "";
+    in-out property <string> sim-edit_step: "";
+    in-out property <string> sim-update_step: "";
+    in-out property <string> sim-load: "";
+    in-out property <string> sim-k_alert: "";
+    in-out property <string> sim-k_early: "";
+    in-out property <string> sim-k_clear: "";
+    in-out property <string> sim-k_scn: "";
+    in-out property <string> sim-run: "";
+    in-out property <string> sim-stop: "";
+    in-out property <string> sim-scenario: "";
+    in-out property <string> sim-scenario_hint: "";
+    in-out property <string> sim-steps: "";
+    in-out property <string> sim-running: "";
+    in-out property <string> sim-done: "";
+    in-out property <string> sim-fires_in: "";
+    in-out property <string> sim-add_area: "";
+    in-out property <string> sim-random5: "";
+    in-out property <string> sim-random20: "";
+    in-out property <string> sim-clear_picks: "";
+    in-out property <string> sim-fire_early: "";
+    in-out property <string> sim-fire_alert: "";
+    in-out property <string> sim-fire_over: "";
+    in-out property <string> sim-over_note: "";
+    in-out property <string> sim-schedule: "";
+    in-out property <string> sim-delay: "";
+    in-out property <string> sim-schedule_btn: "";
+    in-out property <string> sim-sequence: "";
+    in-out property <string> sim-sequence_empty: "";
+    in-out property <string> sim-add_step: "";
+    in-out property <string> sim-run_seq: "";
+    in-out property <string> sim-clear_seq: "";
+    in-out property <string> sim-save_wave: "";
+    in-out property <string> sim-wave_name: "";
+    in-out property <string> sim-my_waves: "";
+    in-out property <string> sim-gap_after: "";
+    in-out property <string> sim-gap_less: "";
+    in-out property <string> sim-gap_more: "";
+    in-out property <string> sim-pending: "";
+    in-out property <string> sim-cancel_all: "";
+    in-out property <string> sim-tools: "";
+    in-out property <string> sim-storm: "";
+    in-out property <string> sim-flood: "";
+    in-out property <string> sim-rate: "";
+    in-out property <string> sim-secs: "";
+    in-out property <string> sim-flood_start: "";
+    in-out property <string> sim-flood_stop: "";
+    in-out property <string> sim-replay: "";
+    in-out property <string> sim-replay_path: "";
+    in-out property <string> sim-replay_btn: "";
+    in-out property <string> sim-replay_note: "";
+    in-out property <string> sim-replay_done: "";
+    in-out property <string> sim-replay_fail: "";
+    in-out property <string> sim-speed: "";
+    in-out property <string> sim-clear_map: "";
+    in-out property <string> sim-sent_n: "";
+    in-out property <string> card-close: "";
+    in-out property <string> state-upgraded: "";
+    in-out property <string> app-subtitle: "";
+    in-out property <string> app-title: "";
+    in-out property <string> boot-detail: "";
+    in-out property <string> feed-active: "";
+    in-out property <string> feed-recent: "";
+    in-out property <string> history-export: "";
+    in-out property <string> history-h24: "";
+    in-out property <string> history-total: "";
+    in-out property <string> history-empty: "";
+    in-out property <string> boot-quit: "";
+    in-out property <string> nav-history: "";
+    in-out property <string> nav-live: "";
+    in-out property <string> nav-rules: "";
+    in-out property <string> nav-settings: "";
+    in-out property <string> nav-sim: "";
+    in-out property <string> popup-ack: "";
+    in-out property <string> pri-critical: "";
+    in-out property <string> pri-high: "";
+    in-out property <string> pri-low: "";
+    in-out property <string> pri-medium: "";
+    in-out property <string> rules-announce: "";
+    in-out property <string> rules-areas: "";
+    in-out property <string> rules-by-city: "";
+    in-out property <string> rules-by-area: "";
+    in-out property <string> rules-place-note: "";
+    in-out property <string> rules-area-search: "";
+    in-out property <string> rules-areas-note: "";
+    in-out property <string> rules-baseline: "";
+    in-out property <string> rules-cities: "";
+    in-out property <string> rules-delete: "";
+    in-out property <string> rules-locked_note: "";
+    in-out property <string> selftest-title: "";
+    in-out property <string> selftest-off: "";
+    in-out property <string> selftest-run: "";
+    in-out property <string> selftest-note: "";
+    in-out property <string> selftest-dismiss: "";
+    in-out property <string> settings-startup: "";
+    in-out property <string> settings-autostart: "";
+    in-out property <string> settings-start_min: "";
+    in-out property <string> rulesfile-title: "";
+    in-out property <string> rulesfile-export: "";
+    in-out property <string> rulesfile-import: "";
+    in-out property <string> rulesfile-note: "";
+    in-out property <string> history-shift_log: "";
+    in-out property <string> news-title: "";
+    in-out property <string> news-open: "";
+    in-out property <string> news-enable: "";
+    in-out property <string> news-note: "";
+    in-out property <string> news-refresh: "";
+    in-out property <string> news-boost: "";
+    in-out property <string> news-mute: "";
+    in-out property <string> news-sources: "";
+    in-out property <string> news-add_ph: "";
+    in-out property <string> news-add: "";
+    in-out property <string> news-min_1: "";
+    in-out property <string> news-min_2: "";
+    in-out property <string> news-min_5: "";
+    in-out property <string> news-min_10: "";
+    in-out property <string> wall-open: "";
+    in-out property <string> wall-close: "";
+    in-out property <string> wall-note: "";
+    in-out property <string> settings-displays: "";
+    in-out property <string> rules-repeat_ack: "";
+    in-out property <string> rules-repeat_ack_note: "";
+    in-out property <string> map-legend: "";
+    in-out property <string> map-legend_active: "";
+    in-out property <string> map-legend_early: "";
+    in-out property <string> map-legend_stay: "";
+    in-out property <string> map-legend_over: "";
+    in-out property <string> map-legend_drill: "";
+    in-out property <string> status-test_sound: "";
+    in-out property <string> mute-for_10: "";
+    in-out property <string> mute-for_30: "";
+    in-out property <string> mute-until_on: "";
+    in-out property <string> settings-open_on: "";
+    in-out property <string> settings-open_last: "";
+    in-out property <string> settings-wall_on: "";
+    in-out property <string> settings-wall_here: "";
+    in-out property <string> settings-wall_start: "";
+    in-out property <string> settings-wall_stop: "";
+    in-out property <string> settings-wall_note: "";
+    in-out property <string> settings-close_note: "";
+    in-out property <string> settings-quit: "";
+    in-out property <string> rules-step_plays: "";
+    in-out property <string> rules-step_wait: "";
+    in-out property <string> rules-step_fewer: "";
+    in-out property <string> rules-step_more: "";
+    in-out property <string> rules-add_sound: "";
+    in-out property <string> rules-down: "";
+    in-out property <string> rules-drills: "";
+    in-out property <string> rules-enabled: "";
+    in-out property <string> rules-floor: "";
+    in-out property <string> rules-focus: "";
+    in-out property <string> rules-hint: "";
+    in-out property <string> rules-name: "";
+    in-out property <string> rules-nationwide: "";
+    in-out property <string> rules-new: "";
+    in-out property <string> rules-popup: "";
+    in-out property <string> rules-priority: "";
+    in-out property <string> rules-save: "";
+    in-out property <string> rules-search: "";
+    in-out property <string> rules-sound: "";
+    in-out property <string> rules-sound_id: "";
+    in-out property <string> rules-threats: "";
+    in-out property <string> rules-up: "";
+    in-out property <string> rules-volume: "";
+    in-out property <string> rules-section-match: "";
+    in-out property <string> rules-section-does: "";
+    in-out property <string> rules-everywhere: "";
+    in-out property <string> rules-any_threat: "";
+    in-out property <string> rules-remove: "";
+    in-out property <string> rules-on: "";
+    in-out property <string> rules-off: "";
+    in-out property <string> settings-alert_vol: "";
+    in-out property <string> settings-apply: "";
+    in-out property <string> settings-auto_ack: "";
+    in-out property <string> settings-base_vol: "";
+    in-out property <string> settings-clear_vol: "";
+    in-out property <string> settings-lang_en: "";
+    in-out property <string> settings-lang_he: "";
+    in-out property <string> settings-log: "";
+    in-out property <string> settings-log_cities: "";
+    in-out property <string> settings-master: "";
+    in-out property <string> settings-mute: "";
+    in-out property <string> settings-mute_note: "";
+    in-out property <string> settings-silent_exit: "";
+    in-out property <string> settings-title: "";
+    in-out property <string> settings-sound: "";
+    in-out property <string> settings-alert_sound: "";
+    in-out property <string> settings-alert_sound_note: "";
+    in-out property <string> settings-base_sound: "";
+    in-out property <string> settings-base_sound_note: "";
+    in-out property <string> settings-clear_sound: "";
+    in-out property <string> settings-clear_sound_note: "";
+    in-out property <string> settings-preview: "";
+    in-out property <string> settings-sound_default: "";
+    in-out property <string> shortcuts: "";
+    in-out property <string> sim-cities: "";
+    in-out property <string> sim-clear: "";
+    in-out property <string> sim-drill: "";
+    in-out property <string> sim-fire: "";
+    in-out property <string> sim-nationwide: "";
+    in-out property <string> sim-threat: "";
+    in-out property <string> sim-title: "";
+    in-out property <string> status-active: "";
+    in-out property <string> status-connected: "";
+    in-out property <string> status-connecting: "";
+    in-out property <string> status-disconnected: "";
+    in-out property <string> status-reconnecting: "";
+    in-out property <string> status-db_mem: "";
+    in-out property <string> status-db_disk: "";
+    in-out property <string> status-muted: "";
+    in-out property <string> status-mute: "";
+    in-out property <string> status-stop: "";
+    in-out property <string> sim-warn: "";
+    in-out property <string> sim-disabled: "";
+    in-out property <string> boot-integrity: "";
+    in-out property <string> threat-earlyWarning: "";
+    in-out property <string> threat-hostileAircraft: "";
+    in-out property <string> threat-nonConventional: "";
+    in-out property <string> threat-redAlert: "";
+    in-out property <string> threat-terrorInfiltration: "";
+    in-out property <string> threat-unknown: "";
+    in-out property <string> header-active_n: "";
+    in-out property <string> header-none: "";
+    in-out property <string> status-loading: "";
+    in-out property <string> threat-earthquake: "";
+    in-out property <string> threat-tsunami: "";
+    in-out property <string> threat-hazmat: "";
+    in-out property <string> threat-allClear: "";
+    in-out property <string> feed-empty: "";
+    in-out property <string> popup-shelter: "";
+    in-out property <string> popup-shelter-unit: "";
+    in-out property <string> popup-immediate: "";
+    in-out property <string> popup-sec: "";
+    in-out property <string> popup-show: "";
+    in-out property <string> popup-auto: "";
+    in-out property <string> popup-auto_paused: "";
+    in-out property <string> popup-pager: "";
+    in-out property <string> popup-prev: "";
+    in-out property <string> popup-next: "";
+    in-out property <string> popup-drill: "";
+    in-out property <string> popup-nationwide: "";
+    in-out property <string> popup-no_cities: "";
+    in-out property <string> map-reset: "";
+    in-out property <string> map-frame_alerts: "";
+    in-out property <string> map-grid: "";
+    in-out property <string> menu-show_on_map: "";
+    in-out property <string> menu-copy_place: "";
+    in-out property <string> rules-section_when: "";
+    in-out property <string> rules-section_where: "";
+    in-out property <string> rules-no_match: "";
+    in-out property <string> rules-one_kind: "";
+    in-out property <string> rules-play: "";
+    in-out property <string> rules-delete_confirm: "";
+    in-out property <string> common-yes: "";
+    in-out property <string> common-no: "";
+    in-out property <string> rules-unsaved: "";
+    in-out property <string> rules-threat_other: "";
+    in-out property <string> rules-discard: "";
+    in-out property <string> rules-move_up: "";
+    in-out property <string> rules-empty: "";
+    in-out property <string> history-summary: "";
+    in-out property <string> history-top: "";
+    in-out property <string> history-search: "";
+    in-out property <string> history-all_threats: "";
+    in-out property <string> history-time: "";
+    in-out property <string> history-threat: "";
+    in-out property <string> history-cities: "";
+    in-out property <string> history-pri: "";
+    in-out property <string> history-no_results: "";
+    in-out property <string> settings-alerts: "";
+    in-out property <string> settings-auto_off: "";
+    in-out property <string> settings-look: "";
+    in-out property <string> settings-language: "";
+    in-out property <string> settings-theme: "";
+    in-out property <string> settings-theme_system: "";
+    in-out property <string> settings-light: "";
+    in-out property <string> settings-dark: "";
+    in-out property <string> settings-motion: "";
+    in-out property <string> settings-motion_off: "";
+    in-out property <string> settings-motion_on: "";
+    in-out property <string> settings-log_group: "";
+    in-out property <string> settings-about: "";
+    in-out property <string> settings-version: "";
+    in-out property <string> settings-data: "";
+    in-out property <string> settings-open_folder: "";
+    in-out property <string> sim-note: "";
+    in-out property <string> sim-kind: "";
+    in-out property <string> sim-nationwide_note: "";
+    in-out property <string> sim-sent: "";
+    in-out property <string> boot-assets: "";
+    in-out property <string> boot-retry: "";
+    in-out property <string> ack-off: "";
+    in-out property <string> ack-15: "";
+    in-out property <string> ack-30: "";
+    in-out property <string> ack-60: "";
+    in-out property <string> ack-120: "";
+    in-out property <string> ack-300: "";
+    in-out property <string> popup-show_tip: "";
+}
+
+export struct Row {
+    title: string,
+    detail: string,
+    meta: string,
+    id: string,
+    tone: int,
+}
+
+// A line of a simulator list: scenario steps, the waiting list, the sequence being built.
+// state: 0 waiting · 1 next · 2 done
+export struct SimRow { id: int, label: string, sub: string, state: int }
+
+// One step of a rule's sound sequence in the editor: the sound (an index into rule-sound-options, 0 = the alert
+// sound), how many times it plays back to back, and the seconds of quiet after it.
+export struct RuleSoundStep { sound-idx: int, repeat: int, pause: int }
+
+// ------------------------------------------------------------ local pieces
+// One line of a simulator list. A marker for the state, the label, a mono time at the end.
+component SimLine inherits Rectangle {
+    in property <SimRow> ln;
+    in property <string> action;            // "" = no button at the end
+    in property <string> action-label;      // accessible name of that button
+    callback act(int);
+    height: 36px;
+    background: ln.state == 1 ? Tokens.accent-soft : transparent;
+    HorizontalLayout {
+        padding-left: Tokens.s3; padding-right: Tokens.s3; spacing: Tokens.s3;
+        Text { width: 16px; text: ln.state == 2 ? "\u{2713}" : ln.state == 1 ? "\u{25b8}" : ""; font-family: Tokens.font; font-size: Tokens.t-body; color: ln.state == 2 ? Tokens.st-clear : Tokens.text; vertical-alignment: center; horizontal-alignment: center; }
+        Text { text: ln.label; horizontal-stretch: 1; font-family: Tokens.font; font-size: Tokens.t-body; color: ln.state == 2 ? Tokens.text-3 : Tokens.text; overflow: elide; vertical-alignment: center; horizontal-alignment: Dir.start; }
+        Text { text: ln.sub; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; horizontal-alignment: Dir.end; }
+        if root.action != "": Button { label: root.action; kind: 0; width: Tokens.target; height: 28px; y: 4px; accessible-label: root.action-label; clicked => { root.act(root.ln.id); } }
+    }
+    @children
+    Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+}
+
+// One step of the sequence being built: number, what it sends, its wait (- / value / +), then order, edit and remove,
+// all in one row layout so nothing overlaps the label or the wait. `ln.sub` is the wait ("+5s").
+component SeqLine inherits Rectangle {
+    in property <SimRow> ln;
+    in property <int> count;
+    in property <string> less-label;
+    in property <string> more-label;
+    in property <string> up-label;
+    in property <string> down-label;
+    in property <string> edit-label;
+    in property <string> remove-label;
+    callback gap(int, int);
+    callback move(int, int);
+    callback edit(int);
+    callback remove(int);
+    height: 40px;
+    HorizontalLayout {
+        padding-left: Tokens.s3; padding-right: Tokens.s3; padding-top: 4px; padding-bottom: 4px; spacing: Tokens.s2;
+        Text { width: 24px; text: (root.ln.id + 1) + "."; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; horizontal-alignment: Dir.start; }
+        Text { text: root.ln.label; horizontal-stretch: 1; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; overflow: elide; vertical-alignment: center; horizontal-alignment: Dir.start; }
+        HorizontalLayout {
+            spacing: 2px;
+            Button { kind: 0; width: Tokens.target; label: "−"; accessible-label: root.less-label; clicked => { root.gap(root.ln.id, -1); } }
+            Text { width: 48px; text: root.ln.sub; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; horizontal-alignment: center; }
+            Button { kind: 0; width: Tokens.target; label: "+"; accessible-label: root.more-label; clicked => { root.gap(root.ln.id, 1); } }
+        }
+        Rectangle { width: Tokens.s2; }
+        Rectangle {
+            width: Tokens.target;
+            Button { width: 100%; kind: 0; label: ""; enabled: root.ln.id > 0; accessible-label: root.up-label; clicked => { root.move(root.ln.id, -1); } }
+            Path { width: 16px; height: 16px; stroke: root.ln.id > 0 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 10 L 8 6 L 12 10"; }
+        }
+        Rectangle {
+            width: Tokens.target;
+            Button { width: 100%; kind: 0; label: ""; enabled: root.ln.id < root.count - 1; accessible-label: root.down-label; clicked => { root.move(root.ln.id, 1); } }
+            Path { width: 16px; height: 16px; stroke: root.ln.id < root.count - 1 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 6 L 8 10 L 12 6"; }
+        }
+        Button { kind: 0; width: Tokens.target; label: "✎"; accessible-label: root.edit-label; clicked => { root.edit(root.ln.id); } }
+        Button { kind: 0; width: Tokens.target; label: "×"; accessible-label: root.remove-label; clicked => { root.remove(root.ln.id); } }
+    }
+    Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+}
+
+// Multi-select threat chip. 32px, selected = accent-soft + accent border + check.
+// A titled group of controls, 24px apart from the next group.
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: Tokens.s3;
+    SectionTitle { text: root.title; }
+    @children
+}
+
+// One caption line under a control.
+component Note inherits Text {
+    font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3;
+    wrap: word-wrap; horizontal-alignment: Dir.start;
+}
+
+// Label above a control.
+component Label inherits Text {
+    font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-medium; color: Tokens.text;
+    horizontal-alignment: Dir.start;
+}
+
+component SideTitle inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: Tokens.s4;
+    padding-right: Tokens.s4;
+    SectionTitle { text: root.text; }
+}
+
+// One entry of the sidebar ListView. kind 0 "Active now" title · 1 "no alerts" note · 2 event row (+ its open place list) · 3 "Earlier" title.
+component SideEntry inherits Rectangle {
+    in property <SideItem> it;
+    in property <bool> earlier-open: true;
+    callback toggle-earlier();
+    in property <int> idx;
+    in property <bool> expanded;
+    in property <[PlaceLine]> lines;
+    in property <string> list-label;
+    in property <int> highlighted;
+    in property <bool> selected;
+    in property <string> drill-label;
+    in property <string> empty-text;
+    in property <string> nav-key;
+    callback toggle(string);
+    callback frame-place(int);
+    callback frame-area(int);
+    callback fold-area(int, bool, int);
+    callback hover-place(int, bool);
+    callback show-all(int);
+    callback row-nav(int);
+    height: lay.preferred-height;
+    lay := VerticalLayout {
+        alignment: start;
+        if it.kind == 0: VerticalLayout {
+            padding-top: Tokens.s4;
+            padding-bottom: Tokens.s2;
+            SideTitle { text: it.title + (it.count > 0 ? "  " + it.count : ""); }
+        }
+        // "Earlier": the title folds the section. Open by default; folded, it shows how many rows it hides.
+        if it.kind == 3: Rectangle {
+            height: earlier-lay.preferred-height;
+            background: earlier-ta.has-hover ? Tokens.hover : transparent;
+            accessible-role: button;
+            accessible-label: it.title;
+            accessible-expandable: true;
+            accessible-expanded: root.earlier-open;
+            accessible-action-default => { root.toggle-earlier(); }
+            accessible-action-expand => { root.toggle-earlier(); }
+            earlier-lay := HorizontalLayout {
+                padding-top: Tokens.s5;
+                padding-bottom: Tokens.s2;
+                padding-left: Tokens.s4;
+                padding-right: Tokens.s4;
+                spacing: Tokens.s2;
+                SectionTitle { text: it.title + (it.count > 0 ? "  " + it.count : ""); }
+                Rectangle {
+                    width: 16px;
+                    transform-rotation: root.earlier-open ? 0deg : (Dir.rtl ? 90deg : -90deg);
+                    animate transform-rotation { duration: Tokens.fast; easing: Tokens.ease-out; }
+                    Path { width: 16px; height: 16px; stroke: Tokens.text-2; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 6 L 8 10 L 12 6"; }
+                }
+            }
+            earlier-fs := FocusScope {
+                property <bool> kb;
+                focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+                key-pressed(e) => { if (e.text == "\n" || e.text == " ") { root.toggle-earlier(); return accept; } reject }
+            }
+            FocusRing { width: parent.width; height: parent.height; show: earlier-fs.has-focus && earlier-fs.kb; }
+            earlier-ta := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-earlier(); } }
+        }
+        if it.kind == 1: HorizontalLayout {
+            height: 36px;
+            padding-left: Tokens.s4;
+            padding-right: Tokens.s4;
+            Text { text: root.empty-text; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3; horizontal-alignment: Dir.start; vertical-alignment: center; }
+        }
+        if it.kind == 2: AlertRowExpanded {
+            item: it.row;
+            want-focus: it.row.key != "" && it.row.key == root.nav-key;
+            leaving: it.leaving;
+            selected: root.selected;
+            expanded: root.expanded;
+            lines: root.lines;
+            list-label: root.list-label;
+            highlighted: root.highlighted;
+            drill-label: root.drill-label;
+            toggle(id) => { root.toggle(id); }
+            frame-place(id) => { root.frame-place(id); }
+            frame-area(id) => { root.frame-area(id); }
+            fold-area(id, open, k) => { root.fold-area(id, open, k); }
+            hover-place(id, over) => { root.hover-place(id, over); }
+            show-all(id) => { root.show-all(id); }
+            row-nav(dir) => { root.row-nav(dir); }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: L.app-title;
+    default-font-family: Tokens.font;
+    default-font-size: Tokens.t-body;
+    background: Tokens.bg;
+    min-width: 1080px;
+    min-height: 680px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+
+    in-out property <bool> rtl <=> Dir.rtl;
+    in-out property <int> lang-rev: 0;
+    // The connection log: rows are laid out and windowed by Rust (wslog_ui.rs).
+    in-out property <bool> wslog-open: false;
+    in-out property <[WsRow]> wslog-rows: [];
+    in-out property <length> wslog-total-h: 0px;
+    in-out property <length> wslog-vy: 0px;
+    in-out property <string> wslog-note: "";
+    in-out property <string> wslog-flash: "";
+    out property <length> wslog-view-h: wslog-panel.view-h;
+    out property <length> wslog-view-w: wslog-panel.view-w;
+    callback wslog-toggle(int);
+    callback wslog-copy();
+    callback wslog-export();
+    callback wslog-close();
+    public function wslog-copy-text(t: string) { wslog-panel.copy-text(t); }
+    // 0 Live, 1 Rules, 2 History, 3 Settings, 4 Simulator
+    in-out property <int> page: 0;
+    in-out property <int> conn: 0;
+    in-out property <string> conn-label: "";
+    in-out property <int> active-count: 0;
+    in-out property <string> active-text: "";
+    in-out property <string> early-text: "";
+    in-out property <string> drill-text: "";
+    in-out property <string> backoff: "";
+    in-out property <string> pointer: "";
+    in-out property <bool> muted: false;
+    in-out property <bool> db-memory: false;
+    in-out property <image> map-image;
+    in-out property <[MapMark]> map-marks;
+    in-out property <[MapLegendItem]> map-legend;
+    // The sidebar: one flat, virtualised list (titles, event rows, the Earlier rows).
+    in-out property <[SideItem]> side-items;
+    // The one open row (keyed by event id) and its place list, built by Rust.
+    in-out property <string> open-key: "";
+    in-out property <bool> earlier-open: true;
+    // Displays: the monitors now (labels), the chosen ones (0 = not chosen, else 1 + the monitor's place in the list)
+    in-out property <[string]> selftest-options;   // "Off", then the hours
+    in-out property <[string]> monitor-names;
+    in-out property <[string]> open-options;       // "Where it was last", then the monitors
+    in-out property <[string]> wall-options;       // "The monitor the window is on", then the monitors
+    in-out property <int> open-monitor-idx: 0;
+    in-out property <int> wall-monitor-idx: 0;
+    in-out property <bool> wall-mode: false;
+    in-out property <bool> wall-window-open: false;   // the second window with the map alone is showing
+    callback toggle-wall-window();
+    // News (optional, off by default)
+    in-out property <bool> news-on: false;
+    in-out property <int> news-refresh-idx: 1;
+    in-out property <string> news-boost: "";
+    in-out property <string> news-mute: "";
+    in-out property <[NewsSourceRow]> news-sources;
+    in-out property <string> news-add-text: "";
+    in-out property <string> news-msg: "";
+    callback news-apply();
+    callback news-source-toggled(string, bool);
+    callback news-source-remove(string);
+    callback news-source-add();
+    callback open-news();
+    // Startup, self-test, rules file
+    in-out property <bool> set-autostart: false;
+    in-out property <bool> set-start-min: false;
+    in-out property <int> selftest-idx: 0;           // 0 off, then selftest-hours
+    in-out property <[string]> selftest-hours: ["06:00", "07:00", "08:00", "09:00", "12:00", "18:00", "20:00"];
+    in-out property <string> selftest-line: "";      // the last result, in Settings
+    in-out property <string> selftest-warn: "";      // the strip across the window when the last one found a problem
+    in-out property <string> rulesfile-msg: "";
+    callback set-startup();
+    callback set-selftest(int);
+    callback run-selftest();
+    callback export-rules();
+    callback import-rules();
+    callback open-shift-log();
+    in-out property <bool> legend-on: false;        // the colour legend on the map (remembered)
+    in-out property <string> feed-warn: "";         // the red strip under the header while the feed is down ("" = none)
+    in-out property <string> mute-label: "";        // "Muted \u{b7} 9 min" while a timed mute runs ("" = the plain word)
+    in-out property <bool> mute-menu: false;        // the mute choices are open
+    callback mute-for(int);                         // minutes; 0 = until turned back on
+    callback test-sound();        // the map alone, fullscreen (no header, no sidebar)
+    callback set-open-monitor(int);
+    callback set-wall-monitor(int);
+    callback toggle-wall();   // the Earlier section is shown; its title folds it (session only)
+    in-out property <[PlaceLine]> open-lines;
+    in-out property <string> open-label: "";
+    in-out property <int> highlighted: -1;
+    in-out property <int> hover-place: -1;      // the place under the pointer in the open list (the map pulses it once)
+    in-out property <string> nav-key: "";       // the row that takes keyboard focus after Up/Down
+    in-out property <int> nav-row: -1;           // its index in side-items (ListView scrolls to it)
+    in-out property <[Row]> history-rows;
+    in-out property <[RuleRowData]> rule-list;
+    in-out property <int> rule-sel-index: -1;
+    in-out property <string> rules-count: "";
+    in-out property <bool> rule-dirty: false;
+    in-out property <bool> rule-draft: false;
+    in-out property <bool> rule-can-save: false;
+    in-out property <string> rule-need: "";
+    in-out property <bool> rules-detail-open: false;
+    in-out property <bool> rules-adv-open: false;
+    in-out property <bool> pending-open: false;      // Rust holds a select / new / back until Save or Discard
+    in-out property <int> pending-page: -1;          // a tab the user tried to leave for
+    in-out property <[Chip]> rule-chips;
+    in-out property <[Chip]> area-chips;
+    in-out property <[Hit]> city-hits;
+    in-out property <[Hit]> area-hits;
+    in-out property <[Hit]> sim-hits;
+    in-out property <[Chip]> sim-chips;
+    in-out property <bool> sim-editing: false;
+    in-out property <int> sim-mode: 0;                       // 0 alert · 1 early warning · 2 event over · 3 scenario
+    in-out property <[string]> sim-scenario-names;
+    in-out property <int> sim-scenario: 0;
+    in-out property <string> sim-run-name: "";
+    in-out property <[SimRow]> sim-run-rows;
+    in-out property <bool> sim-run-active: false;
+    in-out property <[SimRow]> sim-seq;
+    in-out property <[SimRow]> sim-pending;
+    in-out property <[string]> sim-area-names;
+    in-out property <int> sim-area-pick: -1;
+    in-out property <[string]> sim-wave-names;
+    in-out property <int> sim-wave-pick: -1;
+    in-out property <string> sim-wave-name: "";
+    in-out property <string> sim-delay: "10";
+    in-out property <string> sim-flood-rate: "20";
+    in-out property <string> sim-flood-secs: "10";
+    in-out property <bool> sim-flooding: false;
+    in-out property <string> sim-replay-path: "";
+    in-out property <int> sim-replay-speed: 0;               // 0 1× · 1 5× · 2 20×
+    in-out property <string> diag-line: "";
+    in-out property <string> boot-error: "";
+    in-out property <string> block-detail: "";
+
+    in-out property <bool> popup-open: false;
+    // The card fades out (a-fast) after it closes; input passes through at once. Skipped when motion is still.
+    in-out property <bool> card-leaving: false;
+    leave-t := Timer { interval: Tokens.a-fast; running: false; triggered => { root.card-leaving = false; leave-t.running = false; } }
+    in-out property <string> popup-kicker: "";
+    in-out property <int> popup-state: 0;
+    in-out property <int> popup-kind: 0;
+    in-out property <string> popup-badge: "";
+    in-out property <string> popup-shelter-line: "";
+    in-out property <string> popup-headline: "";
+    in-out property <string> popup-when: "";
+    in-out property <string> popup-when-a11y: "";
+    in-out property <string> popup-todo: "";
+    // card place list: names (matched first), the "+N more" tail, the lines they take (1-2), the spoken list, the where-summary control
+    in-out property <[CardName]> popup-names: [];
+    in-out property <string> popup-names-tail: "";
+    in-out property <int> popup-names-lines: 1;
+    in-out property <string> popup-names-a11y: "";
+    in-out property <string> popup-where: "";
+    in-out property <string> popup-where-label: "";
+    in-out property <string> popup-details: "";
+    in-out property <bool> popup-details-open: false;
+    in-out property <string> popup-stamp-full: "";
+    in-out property <string> popup-pager-short: "";
+    in-out property <string> popup-event-key: "";
+    in-out property <string> popup-phase: "";
+    in-out property <bool> popup-crossfade: false;
+    in-out property <int> popup-enter-seq: 0;
+    in-out property <string> popup-auto-text: "";
+    in-out property <string> popup-place-ids: "";
+    in-out property <int> popup-sev: 3;
+    in-out property <bool> popup-drill: false;
+    in-out property <string> popup-id: "";
+    in-out property <int> popup-index: 0;
+    in-out property <int> popup-count: 0;
+    in-out property <string> popup-page-label: "";
+
+    in-out property <string> hist-summary: "";
+    in-out property <string> hist-top: "";
+    in-out property <string> hist-query: "";
+    in-out property <int> hist-filter: 0;
+    in-out property <string> hist-total: "0";
+    in-out property <string> hist-today: "0";
+
+    in-out property <string> rule-id: "";
+    in-out property <string> rule-name: "";
+    in-out property <bool> rule-enabled: true;
+    in-out property <int> rule-priority: 2;
+    in-out property <bool> rule-rockets: false;
+    in-out property <bool> rule-infil: false;
+    in-out property <bool> rule-air: false;
+    in-out property <bool> rule-cbrn: false;
+    in-out property <bool> rule-early: false;
+    in-out property <bool> rule-unknown: false;
+    in-out property <bool> rule-nationwide: false;
+    in-out property <bool> rule-locked: false;      // the nationwide rule: always first, cannot be deleted
+    in-out property <bool> rule-drills: false;
+    in-out property <bool> rule-popup: true;
+    in-out property <bool> rule-focus: true;
+    in-out property <bool> rule-sound: true;
+    in-out property <bool> rule-announce: false;
+    in-out property <bool> rule-repeat-ack: false;
+    in-out property <string> rule-sound-id: "";
+    in-out property <int> rule-sound-idx: 0;
+    in-out property <float> rule-volume: 100;
+    in-out property <[RuleSoundStep]> rule-steps: [{ sound-idx: 0, repeat: 1, pause: 0 }];   // the rule's sound sequence
+    in-out property <string> rule-cities: "";
+    in-out property <string> rule-areas: "";
+    in-out property <string> rule-search: "";
+    in-out property <string> area-search: "";
+    in-out property <string> place-note: "";
+    in-out property <int> place-mode: 0;
+    in-out property <bool> confirm-delete: false;
+
+    in-out property <int> set-lang: 0;
+    in-out property <int> set-theme: 0;
+    in-out property <int> set-motion: 1;
+    in-out property <bool> set-muted: false;
+    in-out property <bool> set-silent-exit: true;
+    in-out property <bool> set-log: true;
+    in-out property <bool> set-log-cities: true;
+    in-out property <float> set-alert-vol: 100;
+    in-out property <float> set-base-vol: 50;
+    in-out property <float> set-clear-vol: 30;
+    in-out property <float> set-master-vol: 100;
+    in-out property <int> set-ack-idx: 0;
+    in-out property <int> set-alert-idx: 0;
+    in-out property <int> set-base-idx: 0;
+    in-out property <int> set-clear-idx: 0;
+    in-out property <[string]> sound-options;
+    in-out property <[string]> rule-sound-options;
+    in-out property <string> sound-status: "";
+    in-out property <string> about-version: "";
+    // Updates: the row in About, driven by updater_ui.rs.
+    in property <int> upd-state: 0;
+    in property <string> upd-line: "";
+    in property <string> upd-sub: "";
+    in property <float> upd-percent: 0;
+    in property <string> upd-action: "";
+    in property <string> upd-limit: "";
+    in property <string> upd-defer: "";
+    in property <string> upd-undefer: "";
+    in property <string> upd-label: "";
+    in property <string> upd-auto-label: "";
+    in property <string> upd-auto-note: "";
+    in-out property <bool> set-auto-update: true;
+    callback upd-action-clicked();
+    callback upd-undefer-clicked();
+    callback upd-auto-toggled(bool);
+    in-out property <string> about-data: "";
+    in-out property <string> about-db: "";
+
+    in-out property <string> sim-threat: "0";
+    in-out property <bool> sim-drill: false;
+    in-out property <bool> sim-nationwide: false;
+    in-out property <string> sim-search: "";
+    in-out property <string> sim-cities: "";
+    in-out property <string> sim-sent: "";
+    in-out property <length> map-w: 800px;
+    in-out property <length> map-h: 600px;
+    in-out property <length> card-bottom: 300px;
+    in-out property <length> card-w: 440px;
+    // Where the basemap raster sits: its top-left and size in the map box. The raster is larger than the box (overscan),
+    // painted at the camera the last frame was made for, and moved here every tick to the live camera.
+    in-out property <length> map-ix: 0px;
+    in-out property <length> map-iy: 0px;
+    in-out property <length> map-iw: 800px;
+    in-out property <length> map-ih: 600px;
+    // The marks are laid out against their own camera; this is the transform from it to the live one (a mark's anchor
+    // moves with the land, its box keeps its size).
+    in-out property <float> marks-mag: 1;
+    in-out property <length> marks-ox: 0px;
+    in-out property <length> marks-oy: 0px;
+    in-out property <bool> map-down: false;
+    in-out property <string> focused-id: "";
+
+    callback translate(string) -> string;
+    callback shortcut(string);
+    callback select-rule(string);
+    callback save-rule();
+    callback new-rule();
+    callback delete-rule();
+    callback rule-toggle(string, bool);
+    callback rule-move(string, int);
+    callback rule-move-top(string);
+    callback rule-duplicate(string);
+    callback rule-remove(string);
+    callback rule-reorder(int, int);
+    callback discard-rule();
+    callback pending-resolve(bool);
+    callback rules-back();
+    callback add-city(string);
+    callback remove-city(string);
+    callback add-area(string);
+    callback remove-area(string);
+    callback use-places(int);
+    callback pick-sim-city(string);
+    callback remove-sim-city(string);
+    callback search-changed(string);
+    callback apply-settings();
+    callback set-sound(int, int);
+    callback set-rule-sound(int);
+    callback preview-sound(int);
+    callback preview-rule-sound();
+    callback rule-step-sound(int, int);          // step, sound index (0 = the alert sound)
+    callback rule-step-repeat(int, int);         // step, -1 / +1
+    callback rule-step-pause(int, int);          // step, -1 / +1 (seconds)
+    callback rule-step-move(int, int);           // step, -1 up / +1 down
+    callback rule-step-remove(int);
+    callback rule-step-add();
+    callback toggle-mute();
+    callback stop-sound();
+    callback ack();
+    callback popup-page(int);
+    callback export-csv();
+    callback open-data-folder();
+    callback clear-board();
+    callback sim-fire();
+    callback sim-clear();
+    callback sim-run-scenario();
+    callback sim-stop();
+    callback sim-add-area(int);
+    callback sim-random(int);
+    callback sim-clear-picks();
+    callback sim-schedule();
+    callback sim-seq-add();
+    callback sim-seq-edit(int);
+    callback sim-scenario-load();
+    callback sim-seq-remove(int);
+    callback sim-seq-gap(int, int);
+    callback sim-seq-move(int, int);           // step index, -1 up / +1 down
+    callback sim-seq-run();
+    callback sim-seq-clear();
+    callback sim-seq-save();
+    callback sim-load-wave();
+    callback sim-pending-cancel(int);
+    callback sim-cancel-all();
+    callback sim-storm();
+    callback sim-flood-start();
+    callback sim-flood-stop();
+    callback sim-replay();
+    callback sim-clear-map();
+    callback map-pan(length, length, length, length);
+    callback map-wheel(length, length, length, length, float);
+    callback map-hover(length, length, length, length);
+    callback map-up();
+    callback map-click(length, length);         // a click (not a drag) on the map: a cluster under it is framed
+    callback map-pinch(float, length, length, length, length);
+    callback map-pinch-end();
+    callback focus-city(string);
+    callback card-all-places();                 // the card's "All N places" button: open its row in the sidebar and frame the event
+    callback side-toggle(string, string);       // event key, framing ids: open (and frame the event) or close
+    callback side-frame-place(int);
+    callback side-frame-area(int);
+    callback side-fold-area(int, bool, int);
+    callback side-hover-place(int, bool);
+    callback side-show-all(int);
+    callback side-row-nav(string, int);
+    callback frame-map();
+    callback reset-map();
+    callback toggle-fullscreen();
+    callback map-zoom(float);
+    callback quit();
+
+    // Page ids follow the tab order: 0 Live, 1 Rules, 2 History, 3 Simulator, 4 Settings.
+    // Ctrl+1..5 are tab positions.
+    function go(p: int) {
+        // Leaving the Rules tab with unsaved edits asks first.
+        if (root.page == 1 && p != 1 && root.rule-dirty) { root.pending-page = p; } else { root.page = p; }
+    }
+    function resolve-pending(save: bool) {
+        root.pending-resolve(save);
+        if (root.pending-page >= 0 && !root.rule-dirty) { root.page = root.pending-page; root.pending-page = -1; }
+    }
+    function mod(e: KeyEvent) -> bool {
+        return Os.mac ? e.modifiers.meta : e.modifiers.control;
+    }
+    function isolate(s: string) -> string { return "\u{2066}" + s + "\u{2069}"; }
+
+    init => { focus.focus(); }
+    // A card that closes takes its focus with it; give the keys back to the window.
+    changed popup-open => {
+        focus.focus();
+        if (!self.popup-open && !Tokens.alert-still) { self.card-leaving = true; leave-t.running = true; }
+        else { self.card-leaving = false; leave-t.running = false; }
+    }
+    changed page => { focus.focus(); }
+    changed wslog-open => { if (root.wslog-open) { wslog-panel.focus-panel(); } else { conn-status.focus-status(); } }
+
+    focus := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.shortcut("esc"); return accept; }
+            if (e.text == Key.F11 && !Os.mac) { root.toggle-fullscreen(); return accept; }
+            if (Os.mac && e.modifiers.control && e.modifiers.meta && e.text.to-lowercase() == "f") { root.toggle-fullscreen(); return accept; }
+            if (e.modifiers.alt && !e.modifiers.control && !e.modifiers.meta) {
+            }
+            if (!root.mod(e)) { return reject; }
+            if (e.text == "1") { root.go(0); return accept; }
+            if (e.text == "2") { root.go(1); return accept; }
+            if (e.text == "3") { root.go(2); return accept; }
+            if (e.text == "4") { root.go(3); return accept; }
+            if (e.text == "5") { root.go(4); return accept; }
+            if (e.text == ",") { root.go(4); return accept; }
+            if (e.text == "0") { root.reset-map(); return accept; }
+            if (e.text == "9") { root.frame-map(); return accept; }
+            if (e.text == "=" || e.text == "+") { root.map-zoom(1); return accept; }
+            if (e.text == "-") { root.map-zoom(-1); return accept; }
+            if (e.text == ".") { root.stop-sound(); return accept; }
+            if (e.text == "[") { root.popup-page(-1); return accept; }
+            if (e.text == "]") { root.popup-page(1); return accept; }
+            if (e.text.to-lowercase() == "m" && e.modifiers.shift) { root.toggle-mute(); return accept; }
+            if (e.text.to-lowercase() == "w" && e.modifiers.shift) { root.toggle-wall(); return accept; }
+            if (e.text.to-lowercase() == "n" && root.page == 1) { root.new-rule(); return accept; }
+            if (e.text.to-lowercase() == "s" && root.page == 1) { root.save-rule(); return accept; }
+            if (e.text.to-lowercase() == "q") { root.quit(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            // ------------------------------------------------ header (44px)
+            header := Rectangle {
+                height: root.wall-mode ? 0px : Tokens.header-h;
+                visible: !root.wall-mode;
+                background: Tokens.surface;
+                // double-click on empty header space toggles fullscreen; the controls sit above it
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    double-clicked => { root.toggle-fullscreen(); }
+                }
+                FlexboxLayout {
+                    alignment: stretch;
+                    flex-direction: Dir.row;
+                    flex-wrap: no-wrap;
+                    cross-axis-alignment: center;
+                    padding-left: Tokens.s2;
+                    padding-right: Tokens.s4;
+                    spacing: Tokens.s4;
+                    NavTabs {
+                        items: [L.nav-live, L.nav-rules, L.nav-history, L.nav-sim, L.nav-settings];
+                        keys: root.rtl
+                            ? [root.isolate(Os.mod + "1"), root.isolate(Os.mod + "2"), root.isolate(Os.mod + "3"), root.isolate(Os.mod + "4"), root.isolate(Os.mod + "5")]
+                            : [Os.mod + "1", Os.mod + "2", Os.mod + "3", Os.mod + "4", Os.mod + "5"];
+                        selected: root.page;
+                        picked(i) => { root.go(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: Tokens.s2;
+                        alignment: end;
+                        Text {
+                            text: root.active-text;
+                            font-family: Tokens.font; font-size: Tokens.t-body;
+                            font-weight: root.active-count > 0 ? Tokens.w-semibold : Tokens.w-regular;
+                            color: root.active-count > 0 ? Tokens.st-active : Tokens.text-3;
+                        }
+                        if root.early-text != "": Text {
+                            text: (root.active-text != "" ? "·  " : "") + root.early-text;
+                            font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: Tokens.st-early;
+                        }
+                        if root.drill-text != "": Text {
+                            text: ((root.active-text != "" || root.early-text != "") ? "·  " : "") + root.drill-text;
+                            font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-medium; color: Tokens.st-drill;
+                        }
+                    }
+                    conn-status := ConnectionStatus { conn: root.conn; label: root.conn-label; action-label: L.wslog-open; close-label: L.wslog-close-log; open: root.wslog-open; clicked => { root.wslog-open = !root.wslog-open; } }
+                    if root.news-on: Button { kind: 0; label: L.news-open; clicked => { root.open-news(); } }
+                    Button { kind: 0; label: L.status-test_sound; clicked => { root.test-sound(); } }
+                    MuteButton {
+                        muted: root.muted;
+                        label: root.muted ? (root.mute-label != "" ? root.mute-label : L.status-muted) : L.status-mute;
+                        // muted: one click turns the sound back on. Not muted: choose for how long.
+                        clicked => { if (root.muted) { root.toggle-mute(); } else { root.mute-menu = !root.mute-menu; } }
+                    }
+                }
+                Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+            }
+            // the daily self-test found a problem: said across the window until it is dismissed or the next one passes
+            if root.selftest-warn != "" && root.feed-warn == "": Rectangle {
+                height: 36px;
+                background: Tokens.warn;
+                accessible-role: text;
+                accessible-label: root.selftest-warn;
+                HorizontalLayout {
+                    padding-left: Tokens.s4; padding-right: Tokens.s4; spacing: Tokens.s3;
+                    Text { text: root.selftest-warn; horizontal-stretch: 1; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: Tokens.bg; horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; }
+                    Button { kind: 1; height: 28px; y: 4px; label: L.selftest-dismiss; clicked => { root.selftest-warn = ""; } }
+                }
+            }
+            // the feed is down: said in words, across the window, until it is back
+            if root.feed-warn != "": Rectangle {
+                height: 36px;
+                background: Tokens.bad;
+                accessible-role: text;
+                accessible-label: root.feed-warn;
+                Text { text: root.feed-warn; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: Tokens.bg; horizontal-alignment: center; vertical-alignment: center; overflow: elide; width: parent.width - 2 * Tokens.s4; }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                // ================================================ Live
+                if root.page == 0: GridLayout {
+                    mapbox := Rectangle {
+                        col: root.rtl ? 0 : 1;
+                        row: 0;
+                        horizontal-stretch: 1;
+                        background: Tokens.bg;
+                        map-touch := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: root.map-down ? MouseCursor.grabbing : MouseCursor.grab;
+                            changed width => { root.map-w = self.width; }
+                            changed height => { root.map-h = self.height; }
+                            clicked => {
+                                if (abs((self.mouse-x - self.pressed-x) / 1px) < 4 && abs((self.mouse-y - self.pressed-y) / 1px) < 4) { root.map-click(self.mouse-x, self.mouse-y); }
+                            }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                    root.map-down = true;
+                                    root.map-pan(self.mouse-x, self.mouse-y, self.width, self.height);
+                                }
+                                if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                                    root.map-down = false;
+                                    root.map-up();
+                                }
+                                if (e.kind == PointerEventKind.move) {
+                                    root.map-hover(self.mouse-x, self.mouse-y, self.width, self.height);
+                                    if (root.map-down) {
+                                        root.map-pan(self.mouse-x, self.mouse-y, self.width, self.height);
+                                    }
+                                }
+                            }
+                            scroll-event(e) => {
+                                root.map-wheel(self.mouse-x, self.mouse-y, self.width, self.height, e.delta-y / 1px);
+                                accept
+                            }
+                            Rectangle {
+                                width: 100%;
+                                height: 100%;
+                                clip: true;
+                                background: Tokens.bg;
+                                Image {
+                                    x: root.map-ix;
+                                    y: root.map-iy;
+                                    source: root.map-image;
+                                    width: root.map-iw;
+                                    height: root.map-ih;
+                                    image-fit: fill;
+                                }
+                                // Trackpad pinch (macOS, Wayland, touch): the zoom follows the fingers, about the pinch centre.
+                                ScaleRotateGestureHandler {
+                                    width: 100%;
+                                    height: 100%;
+                                    updated => { root.map-pinch(self.scale, self.center.x, self.center.y, parent.width, parent.height); }
+                                    ended => { root.map-pinch-end(); }
+                                    cancelled => { root.map-pinch-end(); }
+                                }
+                            }
+                        }
+                        MapMarks {
+                            width: 100%; height: 100%;
+                            marks: root.map-marks;
+                            mag: root.marks-mag;
+                            ox: root.marks-ox;
+                            oy: root.marks-oy;
+                            legend: root.map-legend;
+                        }
+                        // the colour legend: a toggle above the other two, and its panel at the other bottom corner
+                        MapResetButton {
+                            x: root.rtl ? Tokens.s4 : parent.width - self.width - Tokens.s4;
+                            y: parent.height - 3 * self.height - Tokens.s4 - 2 * Tokens.s2;
+                            icon: 2; active: root.legend-on;
+                            label: L.map-legend;
+                            clicked => { root.legend-on = !root.legend-on; }
+                        }
+                        if root.legend-on: Rectangle {
+                            x: root.rtl ? parent.width - self.width - Tokens.s4 : Tokens.s4;
+                            y: parent.height - self.height - Tokens.s4;
+                            width: legend-col.preferred-width; height: legend-col.preferred-height;
+                            background: Tokens.raised; border-radius: Tokens.r-s; border-width: 1px; border-color: Tokens.line;
+                            accessible-role: none;
+                            legend-col := VerticalLayout {
+                                padding: Tokens.s3; spacing: Tokens.s2;
+                                for it in [
+                                    { c: Tokens.st-active, t: L.map-legend_active },
+                                    { c: Tokens.st-early, t: L.map-legend_early },
+                                    { c: Tokens.st-aged, t: L.map-legend_stay },
+                                    { c: Tokens.st-clear, t: L.map-legend_over },
+                                    { c: Tokens.st-drill, t: L.map-legend_drill },
+                                ]: HorizontalLayout {
+                                    spacing: Tokens.s2;
+                                    Rectangle { width: 12px; height: 12px; y: (parent.height - 12px) / 2; border-radius: 3px; border-width: 1.5px; border-color: it.c; background: it.c.with-alpha(0.35); }
+                                    Text { text: it.t; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; }
+                                }
+                            }
+                        }
+                        // above the reset button: frame every live alert again (and follow new ones again, the hand hold is let go)
+                        MapResetButton {
+                            x: root.rtl ? Tokens.s4 : parent.width - self.width - Tokens.s4;
+                            y: parent.height - 2 * self.height - Tokens.s4 - Tokens.s2;
+                            icon: 1;
+                            label: L.map-frame_alerts + " (" + root.isolate(Os.mod + "9") + ")";
+                            clicked => { root.frame-map(); }
+                        }
+                        MapResetButton {
+                            x: root.rtl ? Tokens.s4 : parent.width - self.width - Tokens.s4;
+                            y: parent.height - self.height - Tokens.s4;
+                            label: L.map-reset + " (" + root.isolate(Os.mod + "0") + ")";
+                            clicked => { root.reset-map(); }
+                        }
+                        if root.popup-open || root.card-leaving: AlertCard {
+                            shown: root.popup-open;
+                            x: (parent.width - self.width) / 2;
+                            y: Tokens.s4;
+                            changed height => { root.card-bottom = self.y + self.height; }
+                            changed width => { root.card-w = self.width; }
+                            init => { root.card-bottom = self.y + self.height; root.card-w = self.width; }
+                            drill: root.popup-drill;
+                            state: root.popup-state;
+                            kind: root.popup-kind;
+                            badge: root.popup-badge;
+                            shelter-line: root.popup-shelter-line;
+                            headline: root.popup-headline;
+                            when-text: root.popup-when;
+                            when-a11y: root.popup-when-a11y;
+                            todo: root.popup-todo;
+                            names: root.popup-names;
+                            names-tail: root.popup-names-tail;
+                            names-lines: root.popup-names-lines;
+                            names-a11y: root.popup-names-a11y;
+                            where-text: root.popup-where;
+                            where-label: root.popup-where-label;
+                            details-label: root.popup-details;
+                            details-open <=> root.popup-details-open;
+                            stamp-full: root.popup-stamp-full;
+                            pager-short: root.popup-pager-short;
+                            all-places => { root.card-all-places(); }
+                            phase: root.popup-phase;
+                            crossfade: root.popup-crossfade;
+                            enter-seq: root.popup-enter-seq;
+                            threat: root.popup-kicker;
+                            shelter-label: L.popup-shelter;
+                            drill-label: L.popup-drill;
+                            ack-label: root.popup-state == 3 ? L.card-close : L.popup-ack;   // an Event-over card says Close
+                            show-label: L.popup-show;
+                            auto-text: root.popup-auto-text;
+                            index: root.popup-index;
+                            count: root.popup-count;
+                            pager-text: root.popup-page-label;
+                            prev-label: L.popup-prev;
+                            next-label: L.popup-next;
+                            ack => { root.ack(); }
+                            prev => { root.popup-page(-1); }
+                            next => { root.popup-page(1); }
+                            show-on-map => { root.focus-city(root.popup-place-ids); }
+                        }
+                    }
+                    Rectangle {
+                        col: root.rtl ? 1 : 0;
+                        row: 0;
+                        width: root.wall-mode ? 0px : root.width < 1240px ? Tokens.sidebar-w-min : Tokens.sidebar-w;
+                        visible: !root.wall-mode;
+                        background: Tokens.surface;
+                        Rectangle {
+                            x: root.rtl ? 0px : parent.width - 1phx;
+                            width: 1phx;
+                            background: Tokens.line;
+                        }
+                        side-list := ListView {
+                            for it[idx] in root.side-items: SideEntry {
+                                it: it;
+                                idx: idx;
+                                earlier-open: root.earlier-open;
+                                toggle-earlier => { root.earlier-open = !root.earlier-open; }
+                                expanded: it.row.key != "" && it.row.key == root.open-key;
+                                lines: it.row.key != "" && it.row.key == root.open-key ? root.open-lines : [];
+                                list-label: root.open-label;
+                                highlighted: root.highlighted;
+                                selected: it.row.ids != "" && it.row.ids == root.focused-id;
+                                drill-label: L.popup-drill;
+                                empty-text: L.feed-empty;
+                                nav-key: root.nav-key;
+                                toggle(key) => { root.side-toggle(key, it.row.ids); }
+                                frame-place(id) => { root.side-frame-place(id); }
+                                frame-area(id) => { root.side-frame-area(id); }
+                                fold-area(id, open, k) => { root.side-fold-area(id, open, k); }
+                                hover-place(id, over) => { root.side-hover-place(id, over); }
+                                show-all(id) => { root.side-show-all(id); }
+                                row-nav(dir) => { root.side-row-nav(it.row.key, dir); }
+                            }
+                        }
+                        Rectangle {
+                            width: 0px; height: 0px;
+                            property <int> target: root.nav-row;
+                            changed target => { if (self.target >= 0) { side-list.ensure-row-visible(self.target, ScrollBehavior.instant); } }
+                        }
+                    }
+                }
+
+                // ================================================ Rules
+                if root.page == 1: rules-page := Rectangle {
+                    property <bool> narrow: self.width < Tokens.rules-narrow;
+                    property <length> list-w: self.narrow ? self.width : Tokens.rules-list-w;
+                    property <bool> pend: root.pending-open || root.pending-page >= 0;
+                    // the editor column: max 640, inset 32, at the reading-start
+
+                    // ---- the list (reading-start side); only its rows scroll
+                    if !self.narrow || !root.rules-detail-open: Rectangle {
+                        x: root.rtl ? parent.width - self.width : 0px;
+                        width: rules-page.list-w; height: parent.height;
+                        background: Tokens.surface;
+                        Rectangle { visible: !rules-page.narrow; x: root.rtl ? 0px : parent.width - 1phx; width: 1phx; background: Tokens.line; }
+                        Button {
+                            kind: 2; x: Tokens.s4; y: Tokens.s4; width: parent.width - 2 * Tokens.s4; height: 36px;
+                            label: L.rules-new;
+                            shortcut: root.isolate(Os.mod + "N");
+                            clicked => { root.new-rule(); }
+                        }
+                        Text {
+                            x: Tokens.s4; y: 60px; width: parent.width - 2 * Tokens.s4; height: 18px;
+                            text: L.rules-hint; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2;
+                            vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+                        }
+                        Text {
+                            x: Tokens.s4; y: 80px; width: parent.width - 2 * Tokens.s4; height: 16px;
+                            text: root.rules-count; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-3;
+                            vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+                        }
+                        Rectangle { y: 104px - 1phx; height: 1phx; background: Tokens.line; }
+                        rules-list := RulesList {
+                            y: 104px; width: parent.width; height: parent.height - 104px;
+                            rows: root.rule-list; selected-id: root.rule-id; selected-index: root.rule-sel-index;
+                            list-label: L.rules-list; handle-label: L.rules-handle; menu-label: L.rules-menu; enabled-label: L.rules-enabled;
+                            t-up: L.rules-move_up; t-down: L.rules-down; t-top: L.rules-move_top; t-dup: L.rules-duplicate;
+                            t-del: L.rules-delete; t-del-q: L.rules-delete_confirm; t-yes: L.common-yes; t-no: L.common-no;
+                            open(id) => { root.confirm-delete = false; root.select-rule(id); }
+                            toggled(id, v) => { root.rule-toggle(id, v); }
+                            move-by(id, d) => { root.rule-move(id, d); }
+                            move-top(id) => { root.rule-move-top(id); }
+                            duplicate(id) => { root.rule-duplicate(id); }
+                            remove(id) => { root.rule-remove(id); }
+                            reorder(f, t) => { root.rule-reorder(f, t); }
+                        }
+                        if root.rule-list.length == 0: Text {
+                            x: Tokens.s4; y: 104px + Tokens.s4; width: parent.width - 2 * Tokens.s4;
+                            text: L.rules-empty; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3;
+                            horizontal-alignment: Dir.start;
+                        }
+                    }
+
+                    // ---- the editor (or its empty state)
+                    if !self.narrow || root.rules-detail-open: ed-pane := Rectangle {
+                        x: rules-page.narrow ? 0px : (root.rtl ? 0px : Tokens.rules-list-w);
+                        width: parent.width - (rules-page.narrow ? 0px : Tokens.rules-list-w); height: parent.height;
+                        // empty: no rule selected, or no rules at all
+                        if root.rule-id == "": VerticalLayout {
+                            padding-left: Tokens.s6; padding-right: Tokens.s6; padding-top: Tokens.s6;
+                            spacing: Tokens.s3; alignment: start;
+                            Text {
+                                text: root.rule-list.length == 0 ? L.rules-empty : L.rules-select_prompt;
+                                font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text;
+                                horizontal-alignment: Dir.start; wrap: word-wrap;
+                            }
+                            if root.rule-list.length == 0: HorizontalLayout {
+                                alignment: root.rtl ? end : start;
+                                Note { text: L.rules-empty_body; max-width: 520px; }
+                            }
+                            HorizontalLayout {
+                                alignment: root.rtl ? end : start;
+                                Button { kind: 2; label: L.rules-new; height: 36px; clicked => { root.new-rule(); } }
+                            }
+                        }
+                        if root.rule-id != "": ed-body := Rectangle {
+                            // a different rule: forget the half-typed place search
+                            property <string> rid: root.rule-id;
+                            changed rid => { rcs.reset(); }
+                            // narrow: Back to the list, 44 px target, quiet, at the start
+                            if rules-page.narrow: HorizontalLayout {
+                                y: 0px; height: 44px; width: parent.width;
+                                padding-left: root.rtl ? 0px : 20px; padding-right: root.rtl ? 20px : 0px;
+                                alignment: root.rtl ? end : start;
+                                Button {
+                                    kind: 0; height: 44px;
+                                    label: (root.rtl ? "› " : "‹ ") + L.rules-back;
+                                    clicked => { rcs.reset(); root.rules-back(); }
+                                }
+                            }
+                            rules-sv := ScrollView {
+                                y: rules-page.narrow ? 44px : 0px;
+                                width: parent.width; height: parent.height - self.y - ed-footer.height;
+                                VerticalLayout {
+                                    property <length> extra: max(0px, rules-sv.width - 704px);
+                                    padding-left: root.rtl ? self.extra + 32px : 32px;
+                                    padding-right: root.rtl ? 32px : self.extra + 32px;
+                                    padding-top: Tokens.s5; padding-bottom: Tokens.s6;
+                                    spacing: Tokens.s5; alignment: start;
+                                    // 1. name (optional); on/off lives on the row
+                                    VerticalLayout {
+                                        spacing: Tokens.s2;
+                                        Label { text: L.rules-name; }
+                                        TextField { placeholder: L.rules-name_ph; text <=> root.rule-name; }
+                                        if root.rule-locked: Note { text: L.rules-locked_note; }
+                                    }
+                                    // 2. where
+                                    Group {
+                                        title: L.rules-section_where;
+                                        SegmentedControl {
+                                            items: [L.rules-by_city, L.rules-by_area, L.rules-every];
+                                            selected: root.place-mode;
+                                            picked(i) => { rcs.reset(); root.use-places(i); }
+                                        }
+                                        Rectangle {
+                                            height: root.place-mode == 2 ? 0px : rcs.preferred-height;
+                                            rcs := CitySearch {
+                                                y: 0px; width: parent.width;
+                                                visible: root.place-mode != 2;
+                                                external-list: true;
+                                                placeholder: root.place-mode == 0 ? L.rules-search : L.rules-area_search;
+                                                empty-text: L.rules-no_match;
+                                                remove-label: L.rules-remove;
+                                                hits: root.place-mode == 0 ? root.city-hits : root.area-hits;
+                                                chips: root.place-mode == 0 ? root.rule-chips : root.area-chips;
+                                                search(t) => {
+                                                    if (root.place-mode == 0) { root.rule-search = t; } else { root.area-search = t; }
+                                                }
+                                                pick(id) => {
+                                                    if (root.place-mode == 0) { root.add-city("\{id}"); } else { root.add-area("\{id}"); }
+                                                }
+                                                remove(id) => {
+                                                    if (root.place-mode == 0) { root.remove-city("\{id}"); } else { root.remove-area("\{id}"); }
+                                                }
+                                            }
+                                        }
+                                        if root.place-mode == 2: Note { text: L.rules-everywhere; }
+                                        if root.rule-need != "": Text {
+                                            text: root.rule-need; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.bad;
+                                            wrap: word-wrap; horizontal-alignment: Dir.start;
+                                        }
+                                        if root.place-note != "": Note { text: root.place-note; }
+                                    }
+                                    // 3. which alerts: none checked means every type
+                                    Group {
+                                        title: L.rules-which;
+                                        VerticalLayout {
+                                            CheckRow { kind: 0; label: L.threat-redAlert; on <=> root.rule-rockets; }
+                                            CheckRow { kind: 2; label: L.threat-terrorInfiltration; on <=> root.rule-infil; }
+                                            CheckRow { kind: 5; label: L.threat-hostileAircraft; on <=> root.rule-air; }
+                                            CheckRow { kind: 7; label: L.threat-nonConventional; on <=> root.rule-cbrn; }
+                                            CheckRow { kind: 10; label: L.threat-earlyWarning; on <=> root.rule-early; }
+                                            CheckRow { kind: 9; label: L.rules-threat_other; on <=> root.rule-unknown; }
+                                        }
+                                        Note { text: L.rules-threats_any; }
+                                    }
+                                    // 4. what happens
+                                    Group {
+                                        title: L.rules-section_does;
+                                        Label { text: L.rules-priority; }
+                                        SegmentedControl {
+                                            items: [L.pri-low, L.pri-medium, L.pri-high, L.pri-critical];
+                                            selected: root.rule-priority;
+                                            picked(i) => { root.rule-priority = i; }
+                                        }
+                                        Note { text: L.rules-floor; }
+                                        Toggle { label: L.rules-popup; on <=> root.rule-popup; }
+                                        Toggle { label: L.rules-focus; on <=> root.rule-focus; }
+                                        Toggle { label: L.rules-sound; on <=> root.rule-sound; }
+                                        if root.rule-sound: VerticalLayout {
+                                            spacing: Tokens.s3;
+                                            // the sound sequence: each step a sound, how many times it plays, and the wait after it
+                                            for st[i] in root.rule-steps: VerticalLayout {
+                                                spacing: Tokens.s1;
+                                                HorizontalLayout {
+                                                    spacing: Tokens.s2; alignment: stretch;
+                                                    Text { width: 24px; text: (i + 1) + "."; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; horizontal-alignment: Dir.start; }
+                                                    Select {
+                                                        horizontal-stretch: 1;
+                                                        options: root.rule-sound-options;
+                                                        selected: st.sound-idx;
+                                                        label: L.rules-sound;
+                                                        picked(k) => { root.rule-step-sound(i, k); }
+                                                    }
+                                                    if root.rule-steps.length > 1: Rectangle {
+                                                        width: Tokens.target;
+                                                        Button { width: 100%; kind: 0; label: ""; enabled: i > 0; accessible-label: L.rules-move_up; clicked => { root.rule-step-move(i, -1); } }
+                                                        Path { width: 16px; height: 16px; stroke: i > 0 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 10 L 8 6 L 12 10"; }
+                                                    }
+                                                    if root.rule-steps.length > 1: Rectangle {
+                                                        width: Tokens.target;
+                                                        Button { width: 100%; kind: 0; label: ""; enabled: i < root.rule-steps.length - 1; accessible-label: L.rules-down; clicked => { root.rule-step-move(i, 1); } }
+                                                        Path { width: 16px; height: 16px; stroke: i < root.rule-steps.length - 1 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 6 L 8 10 L 12 6"; }
+                                                    }
+                                                    if root.rule-steps.length > 1: Button { kind: 0; width: Tokens.target; label: "×"; accessible-label: L.rules-remove; clicked => { root.rule-step-remove(i); } }
+                                                }
+                                                HorizontalLayout {
+                                                    padding-left: 24px + Tokens.s2; spacing: Tokens.s1; alignment: start;
+                                                    Text { text: L.rules-step_plays; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; }
+                                                    Button { kind: 0; width: Tokens.target; label: "−"; enabled: st.repeat > 1; accessible-label: L.rules-step_fewer; clicked => { root.rule-step-repeat(i, -1); } }
+                                                    Text { width: 36px; text: "×" + st.repeat; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; horizontal-alignment: center; }
+                                                    Button { kind: 0; width: Tokens.target; label: "+"; enabled: st.repeat < 9; accessible-label: L.rules-step_more; clicked => { root.rule-step-repeat(i, 1); } }
+                                                    Rectangle { width: Tokens.s4; }
+                                                    Text { text: L.rules-step_wait; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; }
+                                                    Button { kind: 0; width: Tokens.target; label: "−"; enabled: st.pause > 0; accessible-label: L.sim-gap_less; clicked => { root.rule-step-pause(i, -1); } }
+                                                    Text { width: 44px; text: st.pause + " s"; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; horizontal-alignment: center; }
+                                                    Button { kind: 0; width: Tokens.target; label: "+"; enabled: st.pause < 60; accessible-label: L.sim-gap_more; clicked => { root.rule-step-pause(i, 1); } }
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: Tokens.s3; alignment: start;
+                                                Button { kind: 0; label: L.rules-add_sound; enabled: root.rule-steps.length < 8; clicked => { root.rule-step-add(); } }
+                                                Button { label: L.rules-play; clicked => { root.preview-rule-sound(); } }
+                                            }
+                                            Label { text: L.rules-volume; }
+                                            Slider { value <=> root.rule-volume; }
+                                            Toggle { label: L.rules-repeat_ack; note: L.rules-repeat_ack_note; on <=> root.rule-repeat-ack; }
+                                        }
+                                    }
+                                    // 5. more options (collapsed)
+                                    VerticalLayout {
+                                        spacing: Tokens.s2;
+                                        Rectangle { height: 1phx; background: Tokens.line; }
+                                        DisclosureHead { label: L.rules-advanced; open <=> root.rules-adv-open; }
+                                        if root.rules-adv-open: VerticalLayout {
+                                            spacing: Tokens.s3;
+                                            Toggle { label: L.rules-nationwide; on <=> root.rule-nationwide; enabled: !root.rule-locked; }
+                                            Toggle { label: L.rules-drills; on <=> root.rule-drills; }
+                                            Toggle { label: L.rules-announce; on <=> root.rule-announce; }
+                                        }
+                                    }
+                                }
+                            }
+                            // sticky footer: inside the 640 px column Save sits at the reading start, Discard beside it
+                            // when there are changes, Delete at the column's end. Unsaved navigation uses the SAME buttons
+                            // (Save is the one primary) under one line of text; nothing else is drawn over the form.
+                            ed-footer := Rectangle {
+                                property <length> col-w: min(self.width - 64px, 640px);
+                                property <length> col-x: root.rtl ? self.width - 32px - self.col-w : 32px;
+                                property <length> bar-y: rules-page.pend ? 36px : 0px;
+                                property <length> gap: Tokens.s3;
+                                // a box `off` from the column's reading start
+                                pure function cx(off: length, w: length) -> length { root.rtl ? self.col-x + self.col-w - off - w : self.col-x + off }
+                                height: rules-page.pend ? 96px : 60px;
+                                y: parent.height - self.height;
+                                background: Tokens.surface;
+                                Rectangle { y: 0px; height: 1phx; background: Tokens.line; }
+                                if rules-page.pend: InlineNote {
+                                    kind: 2; text: L.rules-unsaved;
+                                    x: ed-footer.col-x; y: 14px; width: ed-footer.col-w; height: 20px;
+                                }
+                                save-b := Button {
+                                    kind: 2;
+                                    label: L.rules-save;
+                                    enabled: root.rule-can-save;
+                                    shortcut: root.isolate(Os.mod + "S");
+                                    x: ed-footer.cx(0px, self.width); y: ed-footer.bar-y + 12px; width: self.preferred-width; height: 36px;
+                                    clicked => { if (rules-page.pend) { root.resolve-pending(true); } else { root.save-rule(); } }
+                                }
+                                if root.rule-dirty || rules-page.pend: disc-b := Button {
+                                    kind: rules-page.pend ? 1 : 0; label: L.rules-discard;
+                                    x: ed-footer.cx(save-b.width + ed-footer.gap, self.width); y: ed-footer.bar-y + 12px; width: self.preferred-width; height: 36px;
+                                    clicked => { if (rules-page.pend) { root.resolve-pending(false); } else { rcs.reset(); root.discard-rule(); } }
+                                }
+                                if !root.confirm-delete && !rules-page.pend && !root.rule-locked: del-b := Button {
+                                    kind: 3;
+                                    label: L.rules-delete;
+                                    x: ed-footer.cx(ed-footer.col-w - self.width, self.width); y: ed-footer.bar-y + 12px; width: self.preferred-width; height: 36px;
+                                    clicked => { root.confirm-delete = true; }
+                                }
+                                if root.confirm-delete && !rules-page.pend: Rectangle {
+                                    x: 0px; y: 0px; width: ed-footer.width; height: ed-footer.height;
+                                    property <length> gap: ed-footer.gap;
+                                    del-no := Button {
+                                        kind: 0;
+                                        label: L.common-no;
+                                        x: ed-footer.cx(ed-footer.col-w - self.width, self.width); y: ed-footer.bar-y + 12px; width: self.preferred-width; height: 36px;
+                                        clicked => { root.confirm-delete = false; }
+                                    }
+                                    del-yes := Button {
+                                        kind: 1;
+                                        label: L.common-yes;
+                                        x: ed-footer.cx(ed-footer.col-w - del-no.width - ed-footer.gap - self.width, self.width); y: ed-footer.bar-y + 12px; width: self.preferred-width; height: 36px;
+                                        clicked => { root.confirm-delete = false; root.delete-rule(); }
+                                    }
+                                    Text {
+                                        property <length> room: ed-footer.col-w - del-no.width - del-yes.width - 2 * ed-footer.gap;
+                                        text: L.rules-delete_confirm;
+                                        font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text;
+                                        vertical-alignment: center; horizontal-alignment: Dir.end; overflow: elide;
+                                        width: min(self.preferred-width, self.room); height: 36px; y: ed-footer.bar-y + 12px;
+                                        x: ed-footer.cx(ed-footer.col-w - del-no.width - del-yes.width - 2 * ed-footer.gap - self.width, self.width);
+                                    }
+                                }
+                            }
+                                    // The place dropdown is drawn here, last, so it paints over the editor and is not clipped by the scroll area.
+                            if rcs.list-open: CityDropdown {
+                                // Open downward; the list is capped to the room below and scrolls inside itself.
+                                // It flips upward only when less than three rows would fit below (a very short window).
+                                property <length> top-y: rcs.absolute-position.y - ed-body.absolute-position.y;
+                                property <length> below: ed-body.height - (self.top-y + rcs.field-h) - Tokens.s1 - 8px;
+                                property <length> above: self.top-y - Tokens.s1 - 8px;
+                                property <bool> up: self.below < 3 * 40px + 2 * Tokens.s1 && self.above > self.below;
+                                x: rcs.absolute-position.x - ed-body.absolute-position.x;
+                                width: rcs.field-w;
+                                max-h: self.up ? self.above : self.below;
+                                y: self.up ? self.top-y - self.height - Tokens.s1 : self.top-y + rcs.field-h + Tokens.s1;
+                                hits: rcs.hits;
+                                hi <=> rcs.hi;
+                                empty-text: L.rules-no_match;
+                                pick(id) => { rcs.do-pick(id); }
+                            }
+                        }
+                    }
+                }
+
+                // ================================================ History
+                if root.page == 2: hist-page := VerticalLayout {
+                    // The table column is at most 1000px; the scrollbar belongs to the pane edge, outside it.
+                    property <length> extra: max(0px, hist-page.width - 1000px);
+                    padding-top: Tokens.s5;
+                    padding-bottom: Tokens.s4;
+                    VerticalLayout {
+                    padding-left: root.rtl ? hist-page.extra + 32px : 32px;
+                    padding-right: root.rtl ? 32px : hist-page.extra + 32px;
+                    spacing: Tokens.s3;
+                    SectionTitle { text: root.hist-summary; }
+                    if root.hist-top != "": Text {
+                        text: root.hist-top;
+                        font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-2;
+                        horizontal-alignment: Dir.start;
+                        overflow: elide;
+                    }
+                    FlexboxLayout {
+                        alignment: stretch;
+                        flex-direction: Dir.row;
+                        flex-wrap: no-wrap;
+                        cross-axis-alignment: start;
+                        spacing: Tokens.s3;
+                        TextField {
+                            min-width: 220px;
+                            preferred-width: 280px;
+                            placeholder: L.history-search;
+                            edited(t) => { root.hist-query = t; }
+                        }
+                        Select {
+                            min-width: 220px;
+                            options: [L.history-all_threats, L.threat-redAlert, L.threat-terrorInfiltration, L.threat-hostileAircraft, L.threat-nonConventional, L.threat-earlyWarning];
+                            selected: root.hist-filter;
+                            picked(i) => { root.hist-filter = i; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { label: L.history-export; clicked => { root.export-csv(); } }
+                    }
+                    // table header
+                    Rectangle {
+                        height: 36px;
+                        FlexboxLayout {
+                            alignment: stretch;
+                            flex-direction: Dir.row;
+                            flex-wrap: no-wrap;
+                            cross-axis-alignment: center;
+                            spacing: Tokens.s3;
+                            Text { width: 90px; text: L.history-time; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+                            Text { width: 200px; text: L.history-threat; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+                            Text { horizontal-stretch: 1; text: L.history-cities; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+                            Text { width: 110px; text: L.history-pri; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+                        }
+                        Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line-strong; }
+                    }
+                    if root.history-rows.length == 0: Text {
+                        text: (root.hist-query != "" || root.hist-filter != 0) ? L.history-no_results : L.history-empty;
+                        font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3;
+                        horizontal-alignment: Dir.start;
+                    }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding-left: root.rtl ? hist-page.extra + 32px : 32px;
+                            padding-right: root.rtl ? 32px : hist-page.extra + 32px;
+                            for r in root.history-rows: Rectangle {
+                                height: 40px;
+                                FlexboxLayout {
+                                    alignment: stretch;
+                                    flex-direction: Dir.row;
+                                    flex-wrap: no-wrap;
+                                    cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    Text { width: 90px; text: r.meta; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; horizontal-alignment: left; }
+                                    Text { width: 200px; text: r.detail; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; overflow: elide; }
+                                    Text { horizontal-stretch: 1; text: r.title; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; overflow: elide; }
+                                    FlexboxLayout {
+                                        width: 110px;
+                                        flex-direction: Dir.row;
+                                        flex-wrap: no-wrap;
+                                        cross-axis-alignment: center;
+                                        spacing: Tokens.s2;
+                                        SevMarker { severity: r.tone; drill: false; }
+                                        Text { text: r.id; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2; }
+                                    }
+                                }
+                                Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+                            }
+                        }
+                    }
+                }
+
+                // ================================================ Settings
+                if root.page == 4: settings-sv := ScrollView {
+                    VerticalLayout {
+                        property <length> extra: max(0px, settings-sv.width - 784px);
+                        padding-left: root.rtl ? self.extra + 32px : 32px;
+                        padding-right: root.rtl ? 32px : self.extra + 32px;
+                        padding-top: Tokens.s5;
+                        padding-bottom: Tokens.s7;
+                        spacing: Tokens.s5;
+                        alignment: start;
+                        Group {
+                            title: L.settings-sound;
+                            Toggle { label: L.settings-mute; note: L.settings-mute_note; on <=> root.set-muted; toggled(v) => { root.muted = v; root.apply-settings(); } }
+                            Label { text: L.settings-alert_sound; }
+                            Note { text: L.settings-alert_sound_note; }
+                            FlexboxLayout {
+                                alignment: stretch;
+                                flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
+                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-alert-idx; picked(i) => { root.set-alert-idx = i; root.set-sound(0, i); } }
+                                Button { label: L.settings-preview; clicked => { root.preview-sound(0); } }
+                            }
+                            Slider { value <=> root.set-alert-vol; changed(v) => { root.apply-settings(); } }
+                            Label { text: L.settings-base_sound; }
+                            Note { text: L.settings-base_sound_note; }
+                            FlexboxLayout {
+                                alignment: stretch;
+                                flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
+                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-base-idx; picked(i) => { root.set-base-idx = i; root.set-sound(1, i); } }
+                                Button { label: L.settings-preview; clicked => { root.preview-sound(1); } }
+                            }
+                            Slider { value <=> root.set-base-vol; changed(v) => { root.apply-settings(); } }
+                            Label { text: L.settings-clear_sound; }
+                            FlexboxLayout {
+                                alignment: stretch;
+                                flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
+                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-clear-idx; picked(i) => { root.set-clear-idx = i; root.set-sound(2, i); } }
+                                Button { label: L.settings-preview; clicked => { root.preview-sound(2); } }
+                            }
+                            Slider { value <=> root.set-clear-vol; changed(v) => { root.apply-settings(); } }
+                            Toggle { label: L.settings-silent_exit; on <=> root.set-silent-exit; toggled(v) => { root.apply-settings(); } }
+                            Label { text: L.settings-master; }
+                            Slider { value <=> root.set-master-vol; changed(v) => { root.apply-settings(); } }
+                            if root.sound-status != "": Note { text: root.sound-status; }
+                        }
+                        Group {
+                            title: L.settings-alerts;
+                            Label { text: L.settings-auto_ack; }
+                            Select {
+                                options: [L.settings-auto_off, L.ack-15, L.ack-30, L.ack-60, L.ack-120, L.ack-300];
+                                selected: root.set-ack-idx;
+                                picked(i) => { root.set-ack-idx = i; root.apply-settings(); }
+                            }
+                        }
+                        Group {
+                            title: L.settings-look;
+                            Label { text: L.settings-language; }
+                            SegmentedControl {
+                                items: ["עברית", "English"];
+                                selected: root.set-lang == 1 ? 0 : 1;
+                                picked(i) => { root.set-lang = i == 0 ? 1 : 0; root.apply-settings(); }
+                            }
+                            Label { text: L.settings-theme; }
+                            SegmentedControl {
+                                items: [L.settings-theme_system, L.settings-light, L.settings-dark];
+                                selected: root.set-theme;
+                                picked(i) => { root.set-theme = i; root.apply-settings(); }
+                            }
+                            Label { text: L.settings-motion; }
+                            SegmentedControl {
+                                items: [L.settings-motion_off, L.settings-theme_system, L.settings-motion_on];
+                                label: L.settings-motion;
+                                selected: root.set-motion;
+                                picked(i) => { root.set-motion = i; root.apply-settings(); }
+                            }
+                        }
+                        Group {
+                            title: L.news-title;
+                            Note { text: L.news-note; }
+                            Toggle { label: L.news-enable; on <=> root.news-on; toggled(v) => { root.news-apply(); } }
+                            if root.news-on: VerticalLayout {
+                                spacing: Tokens.s3;
+                                Label { text: L.news-refresh; }
+                                Select {
+                                    options: [L.news-min_1, L.news-min_2, L.news-min_5, L.news-min_10];
+                                    selected: root.news-refresh-idx;
+                                    label: L.news-refresh;
+                                    picked(i) => { root.news-refresh-idx = i; root.news-apply(); }
+                                }
+                                Label { text: L.news-boost; }
+                                TextField { text <=> root.news-boost; edited(t) => { root.news-apply(); } }
+                                Label { text: L.news-mute; }
+                                TextField { text <=> root.news-mute; edited(t) => { root.news-apply(); } }
+                                Label { text: L.news-sources; }
+                                for s in root.news-sources: HorizontalLayout {
+                                    spacing: Tokens.s3;
+                                    Toggle { horizontal-stretch: 1; label: s.name; on: s.on; toggled(v) => { root.news-source-toggled(s.id, v); } }
+                                    Button { kind: 0; width: Tokens.target; label: "×"; accessible-label: L.rules-remove; clicked => { root.news-source-remove(s.id); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: Tokens.s3;
+                                    TextField { horizontal-stretch: 1; placeholder: L.news-add_ph; ltr-content: true; text <=> root.news-add-text; }
+                                    Button { kind: 1; label: L.news-add; enabled: root.news-add-text != ""; clicked => { root.news-source-add(); } }
+                                }
+                                if root.news-msg != "": Note { text: root.news-msg; }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
+                                    Button { kind: 1; label: L.news-open; clicked => { root.open-news(); } }
+                                }
+                            }
+                        }
+                        Group {
+                            title: L.settings-startup;
+                            Toggle { label: L.settings-autostart; on <=> root.set-autostart; toggled(v) => { root.set-startup(); } }
+                            Toggle { label: L.settings-start_min; on <=> root.set-start-min; toggled(v) => { root.set-startup(); } }
+                        }
+                        Group {
+                            title: L.selftest-title;
+                            Note { text: L.selftest-note; }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center; spacing: Tokens.s3;
+                                Select {
+                                    width: 160px;
+                                    options: root.selftest-options;
+                                    selected: root.selftest-idx;
+                                    label: L.selftest-title;
+                                    picked(i) => { root.selftest-idx = i; root.set-selftest(i); }
+                                }
+                                Button { kind: 1; label: L.selftest-run; clicked => { root.run-selftest(); } }
+                            }
+                            if root.selftest-line != "": Note { text: root.selftest-line; }
+                        }
+                        Group {
+                            title: L.rulesfile-title;
+                            Note { text: L.rulesfile-note; }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
+                                Button { kind: 1; label: L.rulesfile-export; clicked => { root.export-rules(); } }
+                                Button { kind: 1; label: L.rulesfile-import; clicked => { root.import-rules(); } }
+                                Button { kind: 0; label: L.history-shift_log; clicked => { root.open-shift-log(); } }
+                            }
+                            if root.rulesfile-msg != "": Note { text: root.rulesfile-msg; }
+                        }
+                        Group {
+                            title: L.settings-displays;
+                            Label { text: L.settings-open_on; }
+                            Select {
+                                options: root.monitor-names.length == 0 ? [L.settings-open_last] : root.open-options;
+                                selected: root.open-monitor-idx;
+                                label: L.settings-open_on;
+                                picked(i) => { root.open-monitor-idx = i; root.set-open-monitor(i); }
+                            }
+                            Label { text: L.settings-wall_on; }
+                            Select {
+                                options: root.monitor-names.length == 0 ? [L.settings-wall_here] : root.wall-options;
+                                selected: root.wall-monitor-idx;
+                                label: L.settings-wall_on;
+                                picked(i) => { root.wall-monitor-idx = i; root.set-wall-monitor(i); }
+                            }
+                            Note { text: L.settings-wall_note; }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
+                                Button { kind: 1; label: root.wall-mode ? L.settings-wall_stop : L.settings-wall_start; shortcut: root.isolate(Os.mod + "Shift+W"); clicked => { root.toggle-wall(); } }
+                            }
+                            Note { text: L.wall-note; }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
+                                Button { kind: 1; label: root.wall-window-open ? L.wall-close : L.wall-open; clicked => { root.toggle-wall-window(); } }
+                            }
+                            Note { text: L.settings-close_note; }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
+                                Button { kind: 0; label: L.settings-quit; shortcut: root.isolate(Os.mod + "Q"); clicked => { root.quit(); } }
+                            }
+                        }
+                        Group {
+                            title: L.settings-log_group;
+                            Toggle { label: L.settings-log; on <=> root.set-log; toggled(v) => { root.apply-settings(); } }
+                            Toggle { label: L.settings-log_cities; enabled: root.set-log; on <=> root.set-log-cities; toggled(v) => { root.apply-settings(); } }
+                        }
+                        Group {
+                            title: L.settings-about;
+                            Text { text: root.about-version; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; }
+                            Label { text: root.upd-label; }
+                            UpdateStatusRow {
+                                state: root.upd-state; line: root.upd-line; sub: root.upd-sub; percent: root.upd-percent;
+                                action-label: root.upd-action; limit-note: root.upd-limit; defer-note: root.upd-defer; undefer-label: root.upd-undefer;
+                                action => { root.upd-action-clicked(); }
+                                undefer => { root.upd-undefer-clicked(); }
+                            }
+                            VerticalLayout {
+                                spacing: 0px;
+                                Toggle { label: root.upd-auto-label; on <=> root.set-auto-update; toggled(v) => { root.apply-settings(); root.upd-auto-toggled(v); } }
+                                Note { text: root.upd-auto-note; }
+                            }
+                            Text { text: root.about-db; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; }
+                            Label { text: L.settings-data; }
+                            Text {
+                                text: root.isolate(root.about-data);
+                                font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2;
+                                wrap: word-wrap; horizontal-alignment: left;
+                            }
+                            FlexboxLayout {
+                                flex-direction: Dir.row; flex-wrap: no-wrap;
+                                Button { label: L.settings-open_folder; clicked => { root.open-data-folder(); } }
+                            }
+                        }
+                    }
+                }
+
+                // ================================================ Simulator
+                if root.page == 3: sim-page := Rectangle {
+                    sim-sv := ScrollView {
+                        VerticalLayout {
+                            property <length> extra: max(0px, sim-sv.width - 704px);
+                            padding-left: root.rtl ? self.extra + 32px : 32px;
+                            padding-right: root.rtl ? 32px : self.extra + 32px;
+                            padding-top: Tokens.s5;
+                            padding-bottom: Tokens.s6;
+                            spacing: Tokens.s5;
+                            alignment: start;
+                            Text {
+                                text: L.sim-note;
+                                font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-2;
+                                wrap: word-wrap; horizontal-alignment: Dir.start;
+                            }
+                            Group {
+                                title: L.sim-what;
+                                SegmentedControl {
+                                    items: [L.sim-k_alert, L.sim-k_early, L.sim-k_clear, L.sim-k_scn];
+                                    label: L.sim-what;
+                                    selected <=> root.sim-mode;
+                                }
+                            }
+                            Group {
+                                title: L.sim-cities;
+                                visible: root.sim-mode < 3;
+                                height: root.sim-mode < 3 ? self.preferred-height : 0px;
+                                scs := CitySearch {
+                                    external-list: true;
+                                    placeholder: L.rules-search;
+                                    empty-text: L.rules-no_match;
+                                    remove-label: L.rules-remove;
+                                    hits: root.sim-hits;
+                                    chips: root.sim-chips;
+                                    search(t) => { root.sim-search = t; }
+                                    pick(id) => { root.pick-sim-city("\{id}"); }
+                                    remove(id) => { root.remove-sim-city("\{id}"); }
+                                }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap;
+                                    spacing: Tokens.s3;
+                                    Select {
+                                        options: root.sim-area-names;
+                                        selected <=> root.sim-area-pick;
+                                        label: L.sim-add_area;
+                                        placeholder: L.sim-add_area;
+                                        picked(i) => { root.sim-add-area(i); }
+                                    }
+                                    Button { kind: 0; label: L.sim-random5; clicked => { root.sim-random(5); } }
+                                    Button { kind: 0; label: L.sim-random20; clicked => { root.sim-random(20); } }
+                                    Button { kind: 0; label: L.sim-clear_picks; enabled: root.sim-chips.length > 0; clicked => { root.sim-clear-picks(); } }
+                                }
+                                if root.sim-nationwide: Note { text: L.sim-nationwide_note; }
+                                if root.sim-mode == 2: Note { text: L.sim-over_note; }
+                            }
+                            if root.sim-mode == 0: Group {
+                                title: L.sim-kind;
+                                SegmentedControl {
+                                    items: [L.threat-redAlert, L.threat-terrorInfiltration, L.threat-hostileAircraft, L.threat-nonConventional];
+                                    label: L.sim-kind;
+                                    selected: root.sim-threat == "0" ? 0 : (root.sim-threat == "2" ? 1 : (root.sim-threat == "5" ? 2 : 3));
+                                    picked(i) => { root.sim-threat = i == 0 ? "0" : (i == 1 ? "2" : (i == 2 ? "5" : "7")); }
+                                }
+                            }
+                            if root.sim-mode < 2: VerticalLayout {
+                                spacing: Tokens.s3;
+                                Toggle { label: L.sim-drill; on <=> root.sim-drill; }
+                                Toggle { label: L.sim-nationwide; on <=> root.sim-nationwide; }
+                            }
+                            if root.sim-mode < 3: VerticalLayout {
+                                spacing: Tokens.s3;
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap;
+                                    spacing: Tokens.s3;
+                                    Button {
+                                        kind: 2;
+                                        label: root.sim-mode == 0 ? L.sim-fire_alert : root.sim-mode == 1 ? L.sim-fire_early : L.sim-fire_over;
+                                        enabled: root.sim-mode == 2 || root.sim-nationwide || root.sim-chips.length > 0;
+                                        clicked => { root.sim-fire(); }
+                                    }
+                                    Button { kind: 1; label: root.sim-editing ? L.sim-update_step : L.sim-add_step; enabled: root.sim-mode == 2 || root.sim-nationwide || root.sim-chips.length > 0; clicked => { root.sim-seq-add(); } }
+                                }
+                                if root.sim-sent != "": Text {
+                                    text: root.sim-sent;
+                                    font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2;
+                                    horizontal-alignment: Dir.start;
+                                }
+                            }
+                            if root.sim-mode < 3: Group {
+                                title: L.sim-schedule;
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    TextField { width: 96px; placeholder: L.sim-delay; ltr-content: true; text <=> root.sim-delay; }
+                                    Text { text: L.sim-delay; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3; vertical-alignment: center; }
+                                    Button { kind: 0; label: L.sim-schedule_btn; enabled: root.sim-mode == 2 || root.sim-nationwide || root.sim-chips.length > 0; clicked => { root.sim-schedule(); } }
+                                }
+                            }
+                            if root.sim-mode == 3: Group {
+                                title: L.sim-scenario;
+                                Note { text: L.sim-scenario_hint; }
+                                Select {
+                                    options: root.sim-scenario-names;
+                                    selected <=> root.sim-scenario;
+                                    label: L.sim-scenario;
+                                }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap;
+                                    spacing: Tokens.s3;
+                                    Button { kind: 2; label: L.sim-run; enabled: !root.sim-run-active; clicked => { root.sim-run-scenario(); } }
+                                    Button { kind: 1; label: L.sim-stop; enabled: root.sim-run-active; clicked => { root.sim-stop(); } }
+                                    Button { kind: 0; label: L.sim-load; clicked => { root.sim-scenario-load(); } }
+                                }
+                                if root.sim-run-rows.length > 0: VerticalLayout {
+                                    SectionTitle { text: root.sim-run-name; }
+                                    for r in root.sim-run-rows: SimLine { ln: r; }
+                                }
+                            }
+                            if root.sim-mode < 3: Group {
+                                title: L.sim-sequence;
+                                if root.sim-seq.length == 0: Note { text: L.sim-sequence_empty; }
+                                for r in root.sim-seq: SeqLine {
+                                    ln: r;
+                                    count: root.sim-seq.length;
+                                    less-label: L.sim-gap_less;
+                                    more-label: L.sim-gap_more;
+                                    up-label: L.rules-move_up;
+                                    down-label: L.rules-down;
+                                    edit-label: L.sim-edit_step;
+                                    remove-label: L.rules-remove;
+                                    gap(id, d) => { root.sim-seq-gap(id, d); }
+                                    move(id, d) => { root.sim-seq-move(id, d); }
+                                    edit(id) => { root.sim-seq-edit(id); }
+                                    remove(id) => { root.sim-seq-remove(id); }
+                                }
+                                if root.sim-seq.length > 0: Note { text: L.sim-gap_after; }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    Button { kind: 2; label: L.sim-run_seq; enabled: root.sim-seq.length > 0; clicked => { root.sim-seq-run(); } }
+                                    Button { kind: 0; label: L.sim-clear_seq; enabled: root.sim-seq.length > 0; clicked => { root.sim-seq-clear(); } }
+                                    TextField { width: 180px; placeholder: L.sim-wave_name; text <=> root.sim-wave-name; }
+                                    Button { kind: 0; label: L.sim-save_wave; enabled: root.sim-seq.length > 0 && root.sim-wave-name != ""; clicked => { root.sim-seq-save(); } }
+                                }
+                                if root.sim-wave-names.length > 0: FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    Select { options: root.sim-wave-names; selected <=> root.sim-wave-pick; label: L.sim-my_waves; picked(i) => { root.sim-load-wave(); } }
+                                }
+                            }
+                            if root.sim-pending.length > 0: Group {
+                                title: L.sim-pending + "  " + root.sim-pending.length;
+                                for r in root.sim-pending: SimLine {
+                                    ln: r;
+                                    action: "\u{00d7}";
+                                    action-label: L.rules-remove;
+                                    act(id) => { root.sim-pending-cancel(id); }
+                                }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: no-wrap;
+                                    Button { kind: 0; label: L.sim-cancel_all; clicked => { root.sim-cancel-all(); } }
+                                }
+                            }
+                            Group {
+                                title: L.sim-tools;
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    Button { kind: 0; label: L.sim-storm; clicked => { root.sim-storm(); } }
+                                    Button { kind: 0; label: L.sim-clear_map; clicked => { root.sim-clear-map(); } }
+                                }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    TextField { width: 72px; placeholder: L.sim-rate; ltr-content: true; text <=> root.sim-flood-rate; }
+                                    Text { text: L.sim-rate; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3; vertical-alignment: center; }
+                                    TextField { width: 72px; placeholder: L.sim-secs; ltr-content: true; text <=> root.sim-flood-secs; }
+                                    Text { text: L.sim-secs; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3; vertical-alignment: center; }
+                                    Button { kind: 0; label: root.sim-flooding ? L.sim-flood_stop : L.sim-flood_start; clicked => { if (root.sim-flooding) { root.sim-flood-stop(); } else { root.sim-flood-start(); } } }
+                                }
+                                Note { text: L.sim-replay_note; }
+                                TextField { placeholder: L.sim-replay_path; ltr-content: true; text <=> root.sim-replay-path; }
+                                FlexboxLayout {
+                                    flex-direction: Dir.row; flex-wrap: wrap; cross-axis-alignment: center;
+                                    spacing: Tokens.s3;
+                                    SegmentedControl { width: 150px; items: ["1×", "5×", "20×"]; label: L.sim-speed; selected <=> root.sim-replay-speed; }
+                                    Button { kind: 0; label: L.sim-replay_btn; enabled: root.sim-replay-path != ""; clicked => { root.sim-replay(); } }
+                                }
+                            }
+                        }
+                    }
+                    if root.sim-mode < 3 && scs.list-open: CityDropdown {
+                        // Open downward; the list is capped to the room below and scrolls inside itself.
+                        // It flips upward only when less than three rows would fit below (a very short window).
+                        property <length> top-y: scs.absolute-position.y - sim-page.absolute-position.y;
+                        property <length> below: sim-page.height - (self.top-y + scs.field-h) - Tokens.s1 - 8px;
+                        property <length> above: self.top-y - Tokens.s1 - 8px;
+                        property <bool> up: self.below < 3 * 40px + 2 * Tokens.s1 && self.above > self.below;
+                        x: scs.absolute-position.x - sim-page.absolute-position.x;
+                        width: scs.field-w;
+                        max-h: self.up ? self.above : self.below;
+                        y: self.up ? self.top-y - self.height - Tokens.s1 : self.top-y + scs.field-h + Tokens.s1;
+                        hits: scs.hits;
+                        hi <=> scs.hi;
+                        empty-text: L.rules-no_match;
+                        pick(id) => { scs.do-pick(id); }
+                    }
+                }
+            }
+        }
+
+        // ================================================ the mute choices, under the mute button
+        if root.mute-menu: Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            TouchArea { clicked => { root.mute-menu = false; } }
+            Rectangle {
+                x: root.rtl ? Tokens.s4 : parent.width - self.width - Tokens.s4;
+                y: Tokens.header-h + Tokens.s1;
+                width: mute-col.preferred-width; height: mute-col.preferred-height;
+                background: Tokens.raised; border-radius: Tokens.r-s; border-width: 1px; border-color: Tokens.line-strong;
+                drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #00000066;
+                mute-col := VerticalLayout {
+                    padding: Tokens.s2; spacing: Tokens.s1;
+                    Button { kind: 0; label: L.mute-for_10; clicked => { root.mute-menu = false; root.mute-for(10); } }
+                    Button { kind: 0; label: L.mute-for_30; clicked => { root.mute-menu = false; root.mute-for(30); } }
+                    Button { kind: 0; label: L.mute-until_on; clicked => { root.mute-menu = false; root.mute-for(0); } }
+                }
+            }
+        }
+
+        // ================================================ connection log: above every page, below the full-window states
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            visible: root.wslog-open;
+            // Click anywhere outside the panel closes it. The header stays visible and the page underneath is untouched.
+            TouchArea { y: Tokens.header-h; height: parent.height - Tokens.header-h; clicked => { root.wslog-close(); } }
+            wslog-panel := WsLogPanel {
+                y: Tokens.header-h; height: parent.height - Tokens.header-h;
+                width: min(560px, parent.width - 2 * Tokens.s4);
+                x: Dir.rtl ? 0px : parent.width - self.width;
+                rows: root.wslog-rows; total-h: root.wslog-total-h; vy <=> root.wslog-vy;
+                note: root.wslog-note; flash: root.wslog-flash;
+                title: L.wslog-title; copy-label: L.wslog-copy; export-label: L.wslog-export; close-label: L.wslog-close;
+                empty-label: L.wslog-empty; hint: L.wslog-hint; expand-label: L.wslog-expand;
+                toggled(k) => { root.wslog-toggle(k); }
+                copy => { root.wslog-copy(); }
+                export => { root.wslog-export(); }
+                close => { root.wslog-close(); }
+            }
+        }
+
+        // ================================================ full-window states
+        if root.boot-error != "": Rectangle {
+            background: Tokens.bg;
+            TouchArea {}
+            VerticalLayout {
+                padding: 48px;
+                spacing: Tokens.s3;
+                alignment: start;
+                Text {
+                    text: root.boot-error;
+                    font-family: Tokens.font; font-size: 20px; font-weight: Tokens.w-semibold; color: Tokens.text;
+                    horizontal-alignment: Dir.start; wrap: word-wrap;
+                }
+                Text {
+                    text: L.boot-detail;
+                    font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-2;
+                    horizontal-alignment: Dir.start; wrap: word-wrap;
+                }
+                Text {
+                    text: root.block-detail;
+                    font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-3;
+                    horizontal-alignment: left; wrap: word-wrap;
+                }
+                FlexboxLayout {
+                    flex-direction: Dir.row; flex-wrap: no-wrap;
+                    spacing: Tokens.s3;
+                    Button { kind: 2; label: L.boot-quit; clicked => { root.quit(); } }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,203 @@
+// The connection log panel. Plain: a surface at the inline end of the window, a hairline, rows.
+// Rows are laid out by Rust (variable heights because a row expands to its raw JSON) and only the visible ones
+// are in the model, so 2000 entries cost the same as 20.
+import { Tokens, Dir } from "tokens.slint";
+import { Button } from "components.slint";
+
+export struct WsRow {
+    key: int,            // the entry's sequence number; Rust maps it back
+    y: length,
+    h: length,
+    time: string,        // 24-hour, with milliseconds
+    label: string,
+    detail: string,
+    tone: int,           // 0 plain · 2 error (critical, with the word) · 3 message (size only, quietest text)
+    expandable: bool,
+    open: bool,
+    json: string,        // pretty-printed, one left-to-right paragraph per line, already wrapped to the panel width
+    json-h: length,
+}
+
+component WsRowView inherits Rectangle {
+    in property <WsRow> r;
+    in property <string> expand-label;
+    callback toggled();
+    height: r.h;
+
+    // Place a box of width w that starts `x` from the inline start.
+    pure function px(x: length, w: length) -> length { Dir.rtl ? root.width - x - w : x }
+
+    head := Rectangle {
+        y: 0px; height: 32px;
+        background: r.expandable && ta.has-hover ? Tokens.hover : transparent;
+        accessible-role: text;
+        accessible-label: r.time + " " + r.label + " " + r.detail;
+        Text {
+            x: px(Tokens.s4, 92px); width: 92px; height: parent.height;
+            text: r.time; font-family: Tokens.mono; font-size: Tokens.t-caption; color: Tokens.text-3;
+            vertical-alignment: center; horizontal-alignment: left;
+        }
+        Text {
+            x: px(Tokens.s4 + 92px + Tokens.s3, 116px); width: 116px; height: parent.height;
+            text: r.label; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium;
+            color: r.tone == 2 ? Tokens.bad : Tokens.text;
+            vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+        }
+        Text {
+            property <length> x0: Tokens.s4 + 92px + Tokens.s3 + 116px + Tokens.s3;
+            property <length> w0: root.width - x0 - Tokens.s4 - (r.expandable ? 10px + Tokens.s3 : 0px);
+            x: px(x0, w0); width: w0; height: parent.height;
+            text: r.detail; font-family: Tokens.font; font-size: Tokens.t-small; color: r.tone == 3 ? Tokens.text-3 : Tokens.text-2;
+            vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+        }
+        if r.expandable: Path {
+            x: px(root.width - Tokens.s4 - 10px, 10px); y: (parent.height - 10px) / 2; width: 10px; height: 10px;
+            viewbox-width: 10; viewbox-height: 10; stroke: Tokens.text-3; stroke-width: 1.5px;
+            commands: r.open ? "M 1 3 L 5 7 L 9 3" : Dir.rtl ? "M 7 1 L 3 5 L 7 9" : "M 3 1 L 7 5 L 3 9";
+        }
+        if r.expandable: Rectangle {
+            accessible-role: button;
+            accessible-label: r.time + " " + r.label + " " + r.detail + ". " + root.expand-label;
+            accessible-expandable: true;
+            accessible-expanded: r.open;
+            accessible-action-default => { root.toggled(); }
+        }
+        ta := TouchArea {
+            enabled: r.expandable;
+            mouse-cursor: r.expandable ? MouseCursor.pointer : MouseCursor.default;
+            clicked => { root.toggled(); }
+        }
+    }
+    if r.open: Rectangle {
+        x: Tokens.s4; y: 32px; width: root.width - 2 * Tokens.s4; height: r.json-h;
+        background: Tokens.bg; border-radius: Tokens.r-s; clip: true;
+        Text {
+            x: Tokens.s2; y: Tokens.s2; width: parent.width - 2 * Tokens.s2;
+            text: r.json; font-family: Tokens.mono; font-size: Tokens.t-caption; color: Tokens.text;
+            horizontal-alignment: left; vertical-alignment: top; wrap: no-wrap;
+        }
+    }
+    Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+}
+
+export component WsLogPanel inherits Rectangle {
+    in property <[WsRow]> rows;
+    in property <length> total-h;
+    in-out property <length> vy;          // Flickable's viewport-y (<= 0)
+    in property <string> note;            // "212 events · 3 not recorded"
+    in property <string> flash;           // "Copied to the clipboard" / "Saved: …", clears itself
+    in property <string> title;
+    in property <string> copy-label;
+    in property <string> export-label;
+    in property <string> close-label;
+    in property <string> empty-label;
+    in property <string> hint;
+    in property <string> expand-label;
+    out property <length> view-h: list.height;
+    out property <length> view-w: list.width;
+    callback toggled(int);
+    callback copy();
+    callback export();
+    callback close();
+    background: Tokens.surface;
+    accessible-role: AccessibleRole.groupbox;
+    accessible-label: title;
+
+    public function focus-panel() { fs.focus(); }
+    // Put `t` on the system clipboard through a hidden, read-only text input (the toolkit owns the clipboard).
+    public function copy-text(t: string) {
+        clip.text = t;
+        clip.select-all();
+        clip.copy();
+        clip.text = "";
+    }
+    function page(dir: int) {
+        root.vy = max(min(0px, root.vy - dir * (list.height - 40px)), min(0px, list.height - root.total-h));
+    }
+
+    // The panel takes its own clicks: a click on a row that cannot expand, or on empty space, must not fall through to the
+    // click-outside area behind the panel and close it.
+    TouchArea { }
+    Rectangle { x: Dir.rtl ? parent.width - 1phx : 0px; width: 1phx; height: 100%; background: Tokens.line; }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.close(); return accept; }
+            if (e.text == Key.PageDown) { root.page(1); return accept; }
+            if (e.text == Key.PageUp) { root.page(-1); return accept; }
+            if (e.text == Key.Home) { root.vy = 0px; return accept; }
+            if (e.text == Key.End) { root.vy = min(0px, list.height - root.total-h); return accept; }
+            reject
+        }
+
+        // Header row: title at the inline start; "Esc closes" and Close at the inline end.
+        Rectangle {
+            y: 0px; height: 44px; width: parent.width;
+            Text {
+                x: Tokens.s4; width: parent.width - 2 * Tokens.s4; height: parent.height;
+                text: root.title; font-family: Tokens.font; font-size: Tokens.t-title; font-weight: Tokens.w-semibold;
+                color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start;
+            }
+            closeb := Button {
+                width: self.preferred-width; y: (parent.height - self.height) / 2;
+                x: Dir.rtl ? Tokens.s2 : parent.width - self.width - Tokens.s2;
+                kind: 0; label: root.close-label; clicked => { root.close(); }
+            }
+            Text {
+                width: self.preferred-width; height: parent.height;
+                x: Dir.rtl ? closeb.x + closeb.width + Tokens.s2 : closeb.x - self.width - Tokens.s2;
+                text: root.hint; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-3; vertical-alignment: center;
+            }
+        }
+        // Actions row.
+        Rectangle {
+            y: 44px; height: 40px; width: parent.width;
+            copyb := Button {
+                width: self.preferred-width; y: (parent.height - self.height) / 2;
+                x: Dir.rtl ? parent.width - Tokens.s4 - self.width : Tokens.s4;
+                label: root.copy-label; clicked => { root.copy(); }
+            }
+            Button {
+                width: self.preferred-width; y: (parent.height - self.height) / 2;
+                x: Dir.rtl ? copyb.x - Tokens.s2 - self.width : copyb.x + copyb.width + Tokens.s2;
+                label: root.export-label; clicked => { root.export(); }
+            }
+        }
+        Rectangle {
+            y: 84px; height: 28px; width: parent.width;
+            Text {
+                x: Tokens.s4; width: parent.width - 2 * Tokens.s4; height: parent.height;
+                text: root.flash != "" ? root.flash : root.note;
+                font-family: Tokens.font; font-size: Tokens.t-caption;
+                color: root.flash != "" ? Tokens.text : Tokens.text-3;
+                vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide;
+            }
+            Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+        }
+
+        list := Flickable {
+            y: 112px; width: parent.width; height: parent.height - 112px;
+            content-width: self.width; content-height: max(root.total-h, 1px);
+            content-y <=> root.vy;
+            interactive: true;
+            for r in root.rows: Rectangle {
+                y: r.y; width: parent.width; height: r.h;
+                WsRowView { r: r; expand-label: root.expand-label; width: parent.width; toggled => { root.toggled(r.key); } }
+            }
+        }
+        if root.total-h > list.height: Rectangle {
+            x: Dir.rtl ? 2px : parent.width - 5px; width: 3px; border-radius: 1.5px; background: Tokens.line-strong; opacity: 0.6;
+            y: list.y + (-root.vy / root.total-h) * list.height;
+            height: max(24px, list.height * list.height / root.total-h);
+        }
+        if root.rows.length == 0: Text {
+            x: Tokens.s4; y: 112px; width: parent.width - 2 * Tokens.s4; height: 48px;
+            text: root.empty-label; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3;
+            horizontal-alignment: Dir.start; vertical-alignment: center;
+        }
+    }
+
+    clip := TextInput {
+        visible: false; read-only: true; width: 0px; height: 0px; wrap: no-wrap;
+    }
+}

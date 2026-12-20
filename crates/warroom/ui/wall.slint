@@ -1,0 +1,59 @@
+// The wall map (a second window): the map alone, framed on every live alert, for a monitor of its own while the
+// console stays on another. It takes no input beyond Esc / F11; Rust paints the bitmap and lays out the marks.
+import { Tokens, Dir } from "tokens.slint";
+import { MapMarks, MapMark, MapLegendItem } from "components.slint";
+
+export component WallWindow inherits Window {
+    in property <string> t-title;
+    in property <image> map-image;
+    in property <[MapMark]> marks;
+    in property <[MapLegendItem]> legend;
+    in property <string> status;          // "3 active" / "No alerts"
+    in property <bool> alerting;          // something is live: the status is in the alert colour
+    in property <string> clock;           // "14:05"
+    in property <string> warn;            // the feed is down: said across the top
+    out property <length> map-w: self.width;
+    out property <length> map-h: self.height;
+    callback leave();                     // Esc: close the wall window
+    callback toggle-fullscreen();         // F11, or a double click
+    title: root.t-title;
+    preferred-width: 1280px; preferred-height: 800px;
+    min-width: 400px; min-height: 300px;
+    background: Tokens.bg;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.leave(); return accept; }
+            if (e.text == Key.F11) { root.toggle-fullscreen(); return accept; }
+            reject
+        }
+        Image {
+            width: 100%; height: 100%;
+            source: root.map-image;
+            image-fit: fill;
+        }
+        MapMarks {
+            width: 100%; height: 100%;
+            marks: root.marks;
+            legend: root.legend;
+        }
+        TouchArea { double-clicked => { root.toggle-fullscreen(); } }
+        // the state in words, in a corner: readable from across a room
+        Rectangle {
+            x: Dir.rtl ? parent.width - self.width - Tokens.s5 : Tokens.s5;
+            y: Tokens.s5;
+            width: chip.preferred-width; height: chip.preferred-height;
+            background: Tokens.raised; border-radius: Tokens.r-s; border-width: 1px; border-color: Tokens.line;
+            chip := HorizontalLayout {
+                padding-left: Tokens.s4; padding-right: Tokens.s4; padding-top: Tokens.s2; padding-bottom: Tokens.s2; spacing: Tokens.s4;
+                Text { text: root.status; font-family: Tokens.font; font-size: 20px; font-weight: Tokens.w-semibold; color: root.alerting ? Tokens.st-active : Tokens.text-2; vertical-alignment: center; }
+                Text { text: root.clock; font-family: Tokens.mono; font-size: 20px; color: Tokens.text-2; vertical-alignment: center; }
+            }
+        }
+        if root.warn != "": Rectangle {
+            x: 0px; y: parent.height - self.height; width: parent.width; height: 44px;
+            background: Tokens.bad;
+            Text { text: root.warn; font-family: Tokens.font; font-size: 18px; font-weight: Tokens.w-semibold; color: Tokens.bg; horizontal-alignment: center; vertical-alignment: center; overflow: elide; width: parent.width - 2 * Tokens.s4; }
+        }
+    }
+}

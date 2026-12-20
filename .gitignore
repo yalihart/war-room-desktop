@@ -1,0 +1,10 @@
+/target/
+
+# Update signing key material: never in git (UPDATER-KEYS.md)
+*.pem
+war-room-update-key*
+
+# Natural Earth downloads of tool/map_build (pinned by sha256, refetched on demand)
+tool/map_build/.cache/
+__pycache__/
+/target-test/

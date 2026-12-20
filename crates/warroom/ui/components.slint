@@ -1,0 +1,1384 @@
+// War Room component skeletons. Slint 1.19.1 (winit, femtovg/software renderer).
+// No std-widgets inputs: LineEdit/ComboBox ignore the dark palette, so every control here is custom.
+// RTL is manual: rows use FlexboxLayout { flex-direction: Dir.row; } (row-reverse in Hebrew),
+// text uses horizontal-alignment: Dir.start. Nothing here depends on one OS.
+import { ScrollView } from "std-widgets.slint";
+import { Tokens, Os, Dir } from "tokens.slint";
+
+// ---------------------------------------------------------------- data
+export struct Hit { id: int, label: string, sub: string }        // label: name in UI language; sub: other-language name + area
+export struct Chip { id: int, label: string }
+export struct AlertRow {
+    id: string,
+    place: string,         // "תל אביב - עבר הירקון" or "+12 מקומות" summary
+    threat: string,        // "ירי רקטות וטילים"
+    time: string,          // "00:03:49" (24h, tabular)
+    shelter: string,       // "90 שנ׳" from cities.json countdown, "" if n/a
+    severity: int,         // DEPRECATED for colour; keep for sorting by rule priority
+    active: bool,
+    drill: bool,
+    state: int,            // 0 active · 1 early warning · 2 stay nearby · 3 event over
+    kind: int,             // ThreatGlyph kind: 0 rockets · 2 infiltration · 5 aircraft · 7 non-conv · 9 generic · 10 early · 11 clear · 20-22 future
+    prio: string,          // rule priority as a word: "קריטית" / "Critical"
+    badge: string,         // "עכשיו פעילה" for 10s after an upgrade, else ""
+    left: string,          // DEPRECATED: the sidebar shows no countdowns; leave ""
+    // collapsed-row summary (Rust builds these strings; times are already LTR-isolated with U+2066…U+2069)
+    stamp: string,         // top place's alert stamp "08:41:07" (time column)
+    multi: bool,           // more than one place: line 2 is the area summary and the row expands
+    sum-area: string,      // top area name "מערב לכיש"
+    sum-count: string,     // "6 מקומות" (shown when there are more areas; else it is the control)
+    sum-range: string,     // "08:40–08:41" (first–last, same minute → one time)
+    ctl: string,           // count control text: "+2 אזורים" · "12 מקומות" (single area) · "1,420 מקומות" (nationwide)
+    // two-line row (sum-* and ctl above are DEPRECATED: areas/ranges show only when the row is open)
+    where-text: string,    // live row line 2 "Ofakim · Western Negev" · "13 places · 3 areas"; Earlier row line 1 (where first)
+    where-more: string,    // "+1" (LTR-isolated) after matched names that did not fit; never elides; "" for none
+    where-kind: int,       // 0 count form (13/400 text-2) · 1 the places themselves (text while active) · 2 rule-matched names (14/600 text)
+    where-a11y: string,    // the where as spoken: "Givatayim, +1, matches a rule" (the rule is never named)
+    where-first: bool,     // Earlier rows: line 1 is `where-text`, line 2 is glyph · type · time. Live rows: line 1 is the kicker (`threat`)
+    state-word: string,    // live rows: "פעילה" · "ליד המרחב המוגן"; "" for early (line 2 says it) and for Earlier rows
+    at-pre: string,        // "ב־" / "at " for a single time; "" for a range or no time
+    at-time: string,       // "08:41" or "08:39–08:41" (group spans >1 min), U+2066…U+2069 isolated; "" when there is no real time: no time shown
+    at-a11y: string,       // "התרעה ב־08:41" · "התרעות בין 08:39 ל־08:41" / "Alert at 08:41" · "Alerts from 08:39 to 08:41"; "" when no time
+    key: string,           // stable event id: what "open" is keyed by
+    ids: string,           // comma-separated city ids the map frames for this row
+    fresh: bool,           // a row created by a new alert (not on first load, not in a flood): grows in
+}
+
+// One area line for the card's other-places block
+// one name of the card's place list (matched: a rule that names places matched it)
+export struct CardName { text: string, matched: bool, ended: bool }
+// Map marks, laid out in Rust from the live camera. kind 0 label · 1 threat badge · 2 count pill.
+// style (labels): 0 alerted lead 13/600 · 1 other alerted 12/500 · 2 tier-1 city · 3 tier-2 city · 4 country and sea.
+// state: 0 active · 1 early · 2 stay nearby · 3 event over · 4 drill.
+// (x, y) is the box at the camera the marks were laid out for; (ax, ay) is the map point it belongs to, in the same px.
+// `shown` is false while a name fades out (or waits, unused, for its slot to be reused).
+export struct MapMark { kind: int, x: length, y: length, w: length, h: length, ax: length, ay: length, text: string, style: int, glyph: int, state: int, shown: bool }
+export struct MapLegendItem { glyph: int, state: int, name: string }
+
+export struct AreaSum { state: int, label: string, count: string, range: string }
+
+// One entry of the virtualised sidebar list. kind 0 section title (title + count) · 1 empty note · 2 event row.
+export struct SideItem { kind: int, title: string, count: int, row: AlertRow, leaving: bool }
+
+// ---------------------------------------------------------------- atoms
+// Severity marker: colour + shape, so it reads in grayscale and for colour-blind users.
+export component SevMarker inherits Rectangle {
+    in property <int> severity;
+    in property <bool> drill;
+    width: 12px; height: 12px;
+    // 3 critical: solid square, 2 high: solid diamond, 1 medium: solid circle, 0 low / 4 clear: ring, drill: purple ring
+    Rectangle {
+        width: severity == 2 && !drill ? 8px : 10px; height: self.width;
+        background: severity >= 1 && severity <= 3 && !drill ? Tokens.sev(severity) : transparent;
+        border-width: (severity == 0 || severity == 4 || drill) ? 2px : 0px;
+        border-color: drill ? Tokens.drill : Tokens.sev(severity);
+        border-radius: severity == 1 || severity == 0 || severity == 4 || drill ? self.width / 2 : (severity == 3 ? 1px : 0px);
+        transform-rotation: severity == 2 && !drill ? 45deg : 0deg;
+    }
+}
+
+// ---------------------------------------------------------------- state + threat
+// Threat glyph: 16×16 grid, filled outlines, evenodd, colour = ink (state colour).
+// Shape tells the threat type, never the colour. Set width/height to 12/14/16px; paths are pixel-snapped on the 16 grid.
+// Only tsunami mirrors when Dir.rtl; every other glyph is one path in both directions.
+export component ThreatGlyph inherits Rectangle {
+    in property <int> kind;        // see AlertRow.kind
+    in property <color> ink: Tokens.text;
+    width: 16px; height: 16px;
+    accessible-role: none;
+    // rocket: wide body, blunt nose, small fins, detached exhaust (one path in both directions)
+    if kind == 0: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 7.88 13.49 L 7.03 14.34 L 6.68 12.01 L 3.99 9.32 L 1.66 8.97 L 2.51 8.12 L 5.55 7.76 L 8.52 4.79 L 10.22 3.66 L 11.7 3.17 L 12.76 3.24 L 12.83 4.3 L 12.34 5.78 L 11.21 7.48 L 8.24 10.45 Z M 3.92 10.95 L 5.05 12.08 L 2.93 13.07 Z"; }
+    // walking figure reaching toward a fence at its side (one path in both directions)
+    if kind == 2: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 5.8 0.8 L 4.93 0.33 L 4.27 0.33 L 3.4 0.8 L 2.93 1.67 L 3.03 2.65 L 3.86 3.52 L 3.45 4.07 L 3.35 5.62 L 2.19 7.33 L 1.59 9.13 L 1.76 9.96 L 2.13 10.21 L 2.76 10.17 L 0.66 14.83 L 0.82 15.54 L 1.43 15.94 L 2.14 15.78 L 2.46 15.4 L 4.44 11.06 L 5.13 12.19 L 6.36 15.7 L 6.79 15.93 L 7.28 15.91 L 7.7 15.64 L 7.93 15.21 L 6.91 11.52 L 5.4 8.98 L 5.49 6.86 L 6.62 7.43 L 7.11 7.39 L 9.12 5.87 L 9.44 5.08 L 9.11 4.52 L 8.71 4.36 L 8.08 4.53 L 6.72 5.59 L 5.58 4.96 L 5.57 4.16 L 5.22 3.58 L 6.01 2.94 L 6.3 2 L 6.17 1.35 Z M 10.9 9.2 L 10.9 15.4 L 12.5 15.4 L 12.5 9.2 L 14.2 9.2 L 14.2 15.4 L 15.8 15.4 L 15.8 9.2 L 16 9.2 L 16 7.6 L 15.8 7.6 L 15.8 6 L 15 3.6 L 14.2 6 L 14.2 7.6 L 12.5 7.6 L 12.5 6 L 11.7 3.6 L 10.9 6 L 10.9 7.6 L 10 7.6 L 10 9.2 Z"; }
+    // hostile aircraft: quadcopter UAV
+    if kind == 5: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 4.94 1.34 L 4.01 0.95 L 2.51 1.1 L 1.66 1.66 L 0.95 2.99 L 1.1 4.49 L 1.66 5.34 L 2.99 6.05 L 4.49 5.9 L 6 7.41 L 6 8.59 L 4.49 10.1 L 3.5 9.9 L 2.51 10.1 L 1.34 11.06 L 0.9 12.5 L 1.34 13.94 L 2.06 14.66 L 2.99 15.05 L 4.01 15.05 L 4.94 14.66 L 5.9 13.49 L 6.1 12.5 L 5.9 11.51 L 7.41 10 L 8.59 10 L 10.1 11.51 L 9.95 13.01 L 10.66 14.34 L 11.99 15.05 L 13.01 15.05 L 13.94 14.66 L 14.66 13.94 L 15.05 13.01 L 15.05 11.99 L 14.66 11.06 L 13.49 10.1 L 12.5 9.9 L 11.51 10.1 L 10 8.59 L 10 7.41 L 11.51 5.9 L 13.01 6.05 L 14.34 5.34 L 15.05 4.01 L 15.05 2.99 L 14.66 2.06 L 13.94 1.34 L 13.01 0.95 L 11.99 0.95 L 11.06 1.34 L 10.1 2.51 L 9.9 3.5 L 10.1 4.49 L 8.59 6 L 7.41 6 L 5.9 4.49 L 6.1 3.5 L 5.9 2.51 Z M 13.21 11.79 L 13.5 12.5 L 13.21 13.21 L 12.5 13.5 L 11.79 13.21 Z M 2.79 4.21 L 2.52 3.3 L 2.94 2.67 L 3.5 2.5 L 4.21 2.79 Z M 13.48 3.3 L 13.21 4.21 L 11.79 2.79 L 12.3 2.52 L 13.06 2.67 Z M 4.21 13.21 L 3.5 13.5 L 2.79 13.21 L 2.5 12.5 L 2.79 11.79 Z"; }
+    // non-conventional: CBRN trefoil (never mirrors)
+    if kind == 7: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 11.7 1.99 L 9.6 1.18 L 7.68 1.01 L 6.08 1.25 L 4.3 1.99 L 6.7 6.15 L 8 5.8 L 9.3 6.15 Z M 9.39 7.83 L 8.57 7.01 L 7.43 7.01 L 6.61 7.83 L 6.61 8.97 L 7.43 9.79 L 8.57 9.79 L 9.39 8.97 Z M 0.6 8.4 L 1.05 10.93 L 1.76 12.38 L 3 13.86 L 4.3 14.81 L 6.7 10.65 L 5.75 9.7 L 5.4 8.4 Z M 11.7 14.81 L 13.67 13.16 L 14.56 11.82 L 15.22 10 L 15.4 8.4 L 10.6 8.4 L 10.25 9.7 L 9.3 10.65 Z"; }
+    // generic alert: disc with knocked-out ! (never mirrors)
+    if kind == 9: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 15.06 6.6 L 14.65 5.24 L 13.99 4 L 13.09 2.91 L 12 2.01 L 10.76 1.35 L 9.4 0.94 L 8 0.8 L 6.6 0.94 L 5.24 1.35 L 4 2.01 L 2.91 2.91 L 2.01 4 L 1.35 5.24 L 0.94 6.6 L 0.8 8 L 0.94 9.4 L 1.35 10.76 L 2.01 12 L 2.91 13.09 L 4 13.99 L 5.24 14.65 L 6.6 15.06 L 8 15.2 L 9.4 15.06 L 10.76 14.65 L 12 13.99 L 13.09 13.09 L 13.99 12 L 14.65 10.76 L 15.06 9.4 L 15.2 8 Z M 7 3.4 L 9 3.4 L 8.7 9.4 L 7.3 9.4 Z M 9.15 11.8 L 8.81 12.61 L 8 12.95 L 7.19 12.61 L 6.85 11.8 L 7.19 10.99 L 8 10.65 L 8.81 10.99 Z"; }
+    // early warning: radar scope with sweep + blip (never mirrors)
+    if kind == 10: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 8.09 6.71 L 7.08 7.08 L 6.7 8 L 7.08 8.92 L 8 9.3 L 8.92 8.92 L 9.29 7.91 L 13.8 3.4 L 12.6 2.2 Z M 13.18 5.23 L 13.79 6.85 L 13.79 9.15 L 12.91 11.28 L 12.17 12.17 L 10.26 13.45 L 9.15 13.79 L 6.85 13.79 L 4.72 12.91 L 3.09 11.28 L 2.21 9.15 L 2.21 6.85 L 3.09 4.72 L 3.83 3.83 L 5.74 2.55 L 8 2.1 L 9.15 2.21 L 10.77 2.82 L 11.87 1.72 L 10.83 1.16 L 9.44 0.74 L 8 0.6 L 6.56 0.74 L 5.17 1.16 L 3.89 1.85 L 2.77 2.77 L 1.85 3.89 L 1.16 5.17 L 0.74 6.56 L 0.6 8 L 0.74 9.44 L 1.16 10.83 L 1.85 12.11 L 2.77 13.23 L 3.89 14.15 L 5.17 14.84 L 6.56 15.26 L 8 15.4 L 9.44 15.26 L 10.83 14.84 L 12.11 14.15 L 13.23 13.23 L 14.15 12.11 L 14.84 10.83 L 15.26 9.44 L 15.4 8 L 15.26 6.56 L 14.84 5.17 L 14.28 4.13 Z M 7.24 4.17 L 5.83 4.76 L 4.76 5.83 L 4.4 6.51 L 4.1 8 L 4.4 9.49 L 4.76 10.17 L 5.83 11.24 L 7.24 11.83 L 8.76 11.83 L 10.18 11.23 L 10.9 12 L 11.4 12.1 L 12.12 11.88 L 12.48 11.52 L 12.7 10.8 L 12.32 9.88 L 11.59 9.52 L 11.9 8 L 11.67 6.73 L 10.58 7.82 L 10.55 8.51 L 10.16 9.44 L 8.99 10.4 L 8 10.6 L 7.01 10.4 L 5.84 9.44 L 5.4 8 L 5.84 6.56 L 7.01 5.6 L 8.18 5.42 L 9.27 4.33 L 8 4.1 Z"; }
+    // event over: tick (never mirrors; a tick is not a reading-direction cue)
+    if kind == 11: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 5.53 12.99 L 6.34 13.3 L 7.13 12.93 L 14.33 4.73 L 14.6 3.93 L 14.23 3.17 L 13.43 2.9 L 12.67 3.27 L 6.24 10.6 L 3.04 7.54 L 2.49 7.4 L 1.71 7.73 L 1.4 8.51 L 1.55 9.06 Z"; }
+    // future: house with a crack
+    if kind == 20: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 13.4 15 L 13.4 7.2 L 15 7.2 L 8 1 L 1 7.2 L 2.6 7.2 L 2.6 15 L 6 15 L 8.5 9.56 L 5.88 6.94 L 8.33 2.16 L 9.67 2.84 L 7.72 6.66 L 10.3 9.24 L 7.65 15 Z"; }
+    // future: breaking wave (mirrors in RTL)
+    if kind == 21: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: Dir.rtl ? "M 13.18 9.02 L 12.7 7.26 L 12.02 6.25 L 10.58 5.13 L 8.84 4.62 L 7.62 4.67 L 6.45 5.02 L 5.41 5.65 L 4.38 6.8 L 4.27 7.78 L 4.5 8.37 L 4.98 8.79 L 5.6 8.94 L 6.22 8.79 L 6.7 8.37 L 6.93 7.78 L 6.85 6.6 L 7.09 6.23 L 7.7 6 L 8.42 6.45 L 8.64 7.37 L 8.47 8.61 L 8.04 9.43 L 6.92 10.35 L 5.7 10.64 L 4.28 10.35 L 3.52 9.82 L 2.85 8.89 L 2.05 8.56 L 1.8 7.84 L 2.52 5.99 L 4.21 4.04 L 6.51 2.87 L 9.08 2.64 L 10.64 2.98 L 12.19 3.75 L 13.49 4.89 L 14.09 5.68 L 14.84 7.23 L 15.17 8.79 L 15.11 10.52 L 14.74 11.19 L 14 11.4 L 13.33 11.03 L 13.12 10.56 Z M 15 13.7 L 15 15.5 L 1 15.5 L 1 13.7 Z" : "M 2.82 9.02 L 3.3 7.26 L 3.98 6.25 L 5.42 5.13 L 7.16 4.62 L 8.38 4.67 L 9.55 5.02 L 10.59 5.65 L 11.62 6.8 L 11.73 7.78 L 11.5 8.37 L 11.02 8.79 L 10.4 8.94 L 9.78 8.79 L 9.3 8.37 L 9.07 7.78 L 9.15 6.6 L 8.91 6.23 L 8.3 6 L 7.58 6.45 L 7.36 7.37 L 7.53 8.61 L 7.96 9.43 L 9.08 10.35 L 10.3 10.64 L 11.72 10.35 L 12.48 9.82 L 13.15 8.89 L 13.95 8.56 L 14.2 7.84 L 13.48 5.99 L 11.79 4.04 L 9.49 2.87 L 6.92 2.64 L 5.36 2.98 L 3.81 3.75 L 2.51 4.89 L 1.91 5.68 L 1.16 7.23 L 0.83 8.79 L 0.89 10.52 L 1.26 11.19 L 2 11.4 L 2.67 11.03 L 2.88 10.56 Z M 1 13.7 L 1 15.5 L 15 15.5 L 15 13.7 Z"; }
+    // future: diamond with a drop
+    if kind == 22: Path { width: root.width; height: root.height; fill: ink; fill-rule: evenodd; viewbox-width: 16; viewbox-height: 16;
+        commands: "M 8 15.2 L 15.2 8 L 8 0.8 L 0.8 8 Z M 8 13.2 L 2.8 8 L 8 2.8 L 13.2 8 Z M 8 5.2 L 6.06 8.6 L 5.9 9.4 L 6.06 10.2 L 6.52 10.88 L 7.2 11.34 L 8 11.5 L 8.8 11.34 L 9.48 10.88 L 9.94 10.2 L 10.06 8.99 Z"; }
+}
+
+// State marker: the colour-blind-safe pair for the state colour. 12×12.
+// 0 active ■ solid square · 1 early ▲ solid triangle · 2 stay nearby □ hollow square · 3 event over ✓ · drill ○ hollow ring
+export component StateMarker inherits Rectangle {
+    in property <int> state;
+    in property <bool> drill;
+    width: 12px; height: 12px;
+    accessible-role: none;
+    property <color> c: drill ? Tokens.st-drill : Tokens.state-color(state);
+    if drill: Rectangle { width: 10px; height: 10px; border-radius: 5px; border-width: 2px; border-color: c; }
+    if !drill && state == 0: Rectangle { width: 10px; height: 10px; border-radius: 1px; background: c; }
+    if !drill && state == 1: Path { width: 12px; height: 12px; fill: c; viewbox-width: 12; viewbox-height: 12; commands: "M 6 0.5 L 11.5 11 L 0.5 11 Z"; }
+    if !drill && state == 2: Rectangle { width: 10px; height: 10px; border-radius: 1px; border-width: 2px; border-color: c; }
+    if !drill && state == 3: Path { width: 12px; height: 12px; stroke: c; stroke-width: 2px; viewbox-width: 12; viewbox-height: 12; commands: "M 1.5 6.5 L 4.5 9.5 L 10.5 2.5"; }
+}
+
+// Small text badge, used only for: "תרגיל" (drill), "עכשיו פעילה" (upgrade, 10s). Outline, never filled.
+export component StateBadge inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Tokens.text;
+    height: 20px;
+    horizontal-stretch: 0;
+    preferred-width: bt.preferred-width + 2 * Tokens.s2;
+    border-radius: Tokens.r-s; border-width: 1px; border-color: ink;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    bt := Text { text: root.text; font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-medium; color: ink; vertical-alignment: center; horizontal-alignment: center; }
+}
+
+// Focus ring drawn outside the control (uniform border, 2px gap).
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    in property <length> radius: Tokens.r-s;
+    // caller sets geometry: x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
+    border-width: show ? Tokens.focus-w : 0px;
+    border-color: Tokens.focus;
+    border-radius: radius + Tokens.focus-gap + Tokens.focus-w;
+}
+
+// kind: 0 quiet (text only), 1 secondary (outline), 2 primary (accent fill, one per screen)
+export component Button inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;            // e.g. Os.mod + "N"; shown as tooltip text by caller
+    in property <int> kind: 1;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: Tokens.control-h;
+    min-width: Tokens.target;
+    horizontal-stretch: 0;
+    border-radius: Tokens.r-s;
+    border-width: kind == 1 ? 1px : 0px;
+    border-color: Tokens.line-strong;
+    background: !enabled ? transparent
+        : kind == 2 ? (ta.pressed ? Tokens.accent.darker(15%) : Tokens.accent)
+        : (ta.pressed ? Tokens.pressed : ta.has-hover ? Tokens.hover : transparent);
+    animate background { duration: Tokens.fast; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    preferred-width: txt.preferred-width + 2 * Tokens.s3;
+    txt := Text {
+        text: label;
+        font-family: Tokens.font;
+        font-size: Tokens.t-body;
+        font-weight: Tokens.w-medium;
+        color: !enabled ? Tokens.disabled : kind == 2 ? Tokens.accent-ink : kind == 3 ? Tokens.bad : Tokens.text;   // 3: quiet, critical (Delete)
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.clicked(); }
+    }
+    FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; }
+}
+
+// The Details disclosure on the card: label, chevron and their padding are ONE hit target (one TouchArea over the
+// whole box, at least 32 px tall), so a click anywhere on the word, the chevron or the padding opens it, in LTR and RTL.
+// The chevron is a path, not a glyph (the glyphs are bidi-mirrored in an RTL paragraph). The focus ring shows for
+// keyboard focus only.
+export component DetailsToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> open;
+    callback toggled();
+    min-height: 32px; preferred-height: 32px;
+    min-width: Tokens.target;
+    horizontal-stretch: 0;
+    preferred-width: row.preferred-width + 2 * Tokens.s2;
+    border-radius: Tokens.r-s;
+    background: ta.pressed ? Tokens.pressed : ta.has-hover ? Tokens.hover : transparent;
+    animate background { duration: Tokens.fast; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-expandable: true;
+    accessible-expanded: open;
+    accessible-action-default => { root.toggled(); }
+    row := FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; alignment: center; cross-axis-alignment: center; spacing: Tokens.s1;
+        padding-left: Tokens.s2; padding-right: Tokens.s2;
+        Text {
+            text: label; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-medium; color: Tokens.text;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            min-width: 16px; max-width: 16px; min-height: 16px; max-height: 16px;
+            Path {
+                width: 16px; height: 16px; stroke: Tokens.text; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16;
+                commands: open ? "M 4 10 L 8 6 L 12 10" : "M 4 6 L 8 10 L 12 6";
+            }
+        }
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab, not from the pointer
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.toggled(); return accept; }
+            reject
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.toggled(); } }
+    FocusRing { x: -2px; y: -2px; width: parent.width + 4px; height: parent.height + 4px; show: fs.has-focus && fs.kb; }
+}
+
+// 32x32 pager arrow drawn as a path (never a text glyph: ‹ › are bidi-mirrored in an RTL paragraph, so a glyph would flip by itself).
+// points-right: true draws ›, false draws ‹.
+export component PagerButton inherits Rectangle {
+    in property <bool> points-right;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback clicked();
+    // exactly 32x32 in LTR and RTL, whatever the row does: a flex row may not shrink or stretch it
+    min-width: 32px; max-width: 32px; preferred-width: 32px;
+    min-height: 32px; max-height: 32px; preferred-height: 32px;
+    horizontal-stretch: 0; vertical-stretch: 0;
+    border-radius: Tokens.r-s;
+    border-width: 1px;
+    border-color: Tokens.line-strong;
+    opacity: enabled ? 1 : 0.45;
+    background: !enabled ? transparent : (ta.pressed ? Tokens.pressed : ta.has-hover ? Tokens.hover : transparent);
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    Path {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        width: 16px; height: 16px; stroke: !enabled ? Tokens.disabled : Tokens.text; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16;
+        commands: points-right ? "M 6 4 L 10 8 L 6 12" : "M 10 4 L 6 8 L 10 12";
+    }
+    fs := FocusScope {
+        property <bool> kb;
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        enabled: root.enabled;
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.clicked(); return accept; } reject }
+    }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
+    FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; }
+}
+
+// Native-feeling switch. Replaces the 14px checkboxes. Label sits at the start, switch at the end.
+export component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <string> note;                // one line under the label, optional
+    in-out property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    min-height: note == "" ? 40px : 56px;
+    accessible-role: switch;
+    accessible-checked: on;
+    accessible-label: label;
+    accessible-action-default => { on = !on; toggled(on); }
+    // GridLayout with swapped columns = manual RTL (wrapping text inside FlexboxLayout loops)
+    GridLayout {
+        spacing: Tokens.s4;
+        VerticalLayout {
+            row: 0; col: Dir.rtl ? 1 : 0;
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: label; font-family: Tokens.font; font-size: Tokens.t-body; color: enabled ? Tokens.text : Tokens.disabled; horizontal-alignment: Dir.start; wrap: word-wrap; }
+            if note != "": Text { text: note; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3; horizontal-alignment: Dir.start; wrap: word-wrap; }
+        }
+        Rectangle {
+          row: 0; col: Dir.rtl ? 0 : 1;
+          width: 36px;
+          track := Rectangle {
+            width: 36px; height: 20px;
+            border-radius: self.height / 2;
+            background: on ? (enabled ? Tokens.accent : Tokens.disabled) : transparent;
+            border-width: on ? 0px : 1px;
+            border-color: enabled ? Tokens.line-strong : Tokens.disabled;
+            animate background { duration: Tokens.fast; }
+            knob := Rectangle {
+                width: 14px; height: 14px; y: 3px;
+                border-radius: 7px;
+                // knob travels toward "on"; mirrored in RTL like iOS/Android do
+                x: (on != Dir.rtl) ? parent.width - self.width - 3px : 3px;
+                background: on ? Tokens.accent-ink : Tokens.text-2;
+                animate x { duration: Tokens.fast; easing: cubic-bezier(0.2, 0, 0, 1); }
+            }
+            FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; radius: 10px; }
+          }
+        }
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.on = !root.on; root.toggled(root.on); return accept; }
+            reject
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { fs.focus(); root.on = !root.on; root.toggled(root.on); }
+    }
+}
+
+// Single-line input. Replaces std LineEdit (light-gray box in dark mode).
+export component TextField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <bool> invalid;               // only after a failed save, never on selection
+    in property <bool> ltr-content: false;    // numbers, paths: always LTR
+    out property <bool> has-focus: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback key(KeyEvent) -> EventResult;     // arrows/esc for owners like CitySearch
+    height: Tokens.control-h;
+    border-radius: Tokens.r-s;
+    background: Tokens.surface;
+    border-width: 1px;
+    border-color: invalid ? Tokens.critical : input.has-focus ? Tokens.accent : Tokens.line-strong;
+    accessible-role: text-input;
+    accessible-placeholder-text: placeholder;
+    forward-focus: input;
+    public function focus-input() { input.focus(); }
+    public function clear() { input.text = ""; }
+    if input.text == "": Text {
+        x: Tokens.s3; width: parent.width - 2 * Tokens.s3;
+        text: placeholder; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3;
+        vertical-alignment: center; horizontal-alignment: ltr-content ? left : Dir.start;
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        x: Tokens.s3; width: parent.width - 2 * Tokens.s3;
+        capture-key-pressed(e) => { return root.key(e); }
+        input := TextInput {
+            width: 100%;
+            font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text;
+            accessible-role: none;
+            selection-background-color: Tokens.accent-soft;
+            selection-foreground-color: Tokens.text;
+            vertical-alignment: center;
+            horizontal-alignment: ltr-content ? left : Dir.start;
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
+        }
+    }
+}
+
+// Volume etc. Replaces "100" in a gray text field. Value 0..100, step 5; arrows/Home/End.
+export component Slider inherits Rectangle {
+    in property <string> label;
+    in-out property <float> value: 100;
+    in property <float> max: 100;
+    callback changed(float);
+    height: 40px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(value);
+    accessible-value-maximum: max;
+    accessible-value-minimum: 0;
+    accessible-value-step: 5;
+    property <float> frac: clamp(value / max, 0, 1);
+    function set(v: float) { root.value = clamp(round(v / 5) * 5, 0, max); root.changed(root.value); }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) { set(value + (Dir.rtl && e.text == Key.RightArrow ? -5 : 5)); return accept; }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { set(value - (Dir.rtl && e.text == Key.LeftArrow ? -5 : 5)); return accept; }
+            if (e.text == Key.Home) { set(0); return accept; }
+            if (e.text == Key.End) { set(max); return accept; }
+            reject
+        }
+    }
+    FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center; spacing: Tokens.s3; alignment: stretch;
+        Text { text: label; visible: label != ""; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; width: label == "" ? 0px : 160px; horizontal-alignment: Dir.start; }
+        rail := Rectangle {
+            horizontal-stretch: 1; height: 20px;
+            Rectangle { y: 9px; height: 2px; border-radius: 1px; background: Tokens.line-strong; }
+            Rectangle {
+                y: 9px; height: 2px; background: Tokens.accent;
+                width: parent.width * frac;
+                x: Dir.rtl ? parent.width - self.width : 0px;
+            }
+            thumb := Rectangle {
+                width: 16px; height: 16px; y: 2px; border-radius: 8px;
+                background: Tokens.text; border-width: 2px; border-color: Tokens.bg;
+                x: (Dir.rtl ? (1 - frac) : frac) * (parent.width - self.width);
+                FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; radius: 8px; }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { fs.focus(); }
+                }
+                moved => { if (self.pressed) { set((Dir.rtl ? 1 - self.mouse-x / self.width : self.mouse-x / self.width) * max); } }
+                clicked => { set((Dir.rtl ? 1 - self.mouse-x / self.width : self.mouse-x / self.width) * max); }
+            }
+        }
+        Text {
+            // tabular figures: mono
+            text: round(value) + "%"; width: 44px;
+            font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2;
+            horizontal-alignment: Dir.end;
+        }
+    }
+}
+
+// Segmented choice: Cities | Areas, Low…Critical, threat in Simulator, theme, language.
+// Selection = filled segment + weight. No red outlines, ever.
+export component SegmentedControl inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> selected;
+    in property <string> label;               // accessible name of the group
+    callback picked(int);
+    height: Tokens.control-h;
+    border-radius: Tokens.r-s;
+    background: Tokens.seg-track;
+    border-width: 1px;
+    border-color: Tokens.line;
+    accessible-role: tab-list;
+    accessible-label: label;
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            // arrows follow reading direction
+            if (e.text == (Dir.rtl ? Key.LeftArrow : Key.RightArrow)) { root.selected = min(root.selected + 1, items.length - 1); root.picked(root.selected); return accept; }
+            if (e.text == (Dir.rtl ? Key.RightArrow : Key.LeftArrow)) { root.selected = max(root.selected - 1, 0); root.picked(root.selected); return accept; }
+            reject
+        }
+    }
+    FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch;
+        padding: 2px; spacing: 2px;
+        for it[i] in items: seg := Rectangle {
+            horizontal-stretch: 1;
+            border-radius: Tokens.r-s - 1px;
+            background: i == selected ? Tokens.seg-selected : (sta.has-hover ? Tokens.hover : transparent);
+            accessible-role: tab;
+            accessible-label: it;
+            accessible-item-selected: i == selected;
+            animate background { duration: Tokens.fast; }
+            Text {
+                text: it; font-family: Tokens.font; font-size: Tokens.t-body;
+                font-weight: i == selected ? Tokens.w-semibold : Tokens.w-regular;
+                color: i == selected ? Tokens.text : Tokens.text-2;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            sta := TouchArea { mouse-cursor: pointer; clicked => { root.selected = i; root.picked(i); fs.focus(); } }
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; }
+}
+
+// Select replacing the "‹ value › Test" sound picker. Opens a PopupWindow list.
+export component Select inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected;
+    in property <string> label;
+    in property <string> placeholder;       // shown while nothing is selected (selected = -1)
+    callback picked(int);
+    height: Tokens.control-h;
+    border-radius: Tokens.r-s; border-width: 1px;
+    border-color: fs.has-focus ? Tokens.accent : Tokens.line-strong;
+    background: ta.has-hover ? Tokens.hover : Tokens.surface;
+    accessible-role: combobox; accessible-label: label; accessible-value: selected >= 0 ? options[selected] : placeholder;
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n" || e.text == Key.DownArrow) { pop.show(); return accept; }
+            reject
+        }
+    }
+    FlexboxLayout {
+        alignment: stretch;
+        flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center;
+        padding-left: Tokens.s3; padding-right: Tokens.s3; spacing: Tokens.s2;
+        Text { horizontal-stretch: 1; text: selected >= 0 ? options[selected] : placeholder; font-family: Tokens.font; font-size: Tokens.t-body; color: selected >= 0 ? Tokens.text : Tokens.text-3; horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; }
+        // chevron: two 1.5px strokes, drawn
+        Path { width: 10px; height: 6px; stroke: Tokens.text-2; stroke-width: 1.5px; commands: "M 0 0 L 5 5 L 10 0"; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); pop.show(); } }
+    pop := PopupWindow {
+        y: root.height + Tokens.s1; width: root.width;
+        height: min(options.length * Tokens.control-h + 2 * Tokens.s1, 320px);
+        Rectangle {
+            background: Tokens.raised; border-radius: Tokens.r-m; border-width: 1px; border-color: Tokens.line;
+            ScrollView {
+              VerticalLayout {
+                padding: Tokens.s1;
+                for o[i] in options: Rectangle {
+                    height: Tokens.control-h; border-radius: Tokens.r-s;
+                    background: i == selected ? Tokens.accent-soft : (ota.has-hover ? Tokens.hover : transparent);
+                    Text { x: Tokens.s3; width: parent.width - 2 * Tokens.s3; text: o; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; }
+                    ota := TouchArea { clicked => { root.selected = i; root.picked(i); } }
+                }
+              }
+            }
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; }
+}
+
+// The list itself. Position it from the owner; it is 40px per row, at most 8 rows.
+// Note: `max-h` caps the height to the room the owner has;
+// when fewer than 8 rows fit the list scrolls inside itself and keeps the highlighted row in view.
+export component CityDropdown inherits Rectangle {
+    in property <[Hit]> hits;
+    in property <string> empty-text;
+    in property <length> max-h: 10000px;
+    in-out property <int> hi: 0;
+    out property <length> full-h: max(1, min(hits.length, 8)) * 40px + 2 * Tokens.s1;
+    callback pick(int);
+    height: min(full-h, max-h);
+    background: Tokens.raised;
+    border-radius: Tokens.r-m; border-width: 1px; border-color: Tokens.line-strong;
+    drop-shadow-blur: 12px; drop-shadow-color: #00000040; drop-shadow-offset-y: 4px;  // the only shadow in the app
+    accessible-role: list;
+    changed hi => {
+        // keep the highlighted row inside the visible part of a capped list
+        let top = Tokens.s1 + root.hi * 40px;
+        if (top < -fl.content-y) { fl.content-y = -(top - Tokens.s1); }
+        if (top + 40px > -fl.content-y + root.height - Tokens.s1) { fl.content-y = -(top + 40px - root.height + Tokens.s1); }
+    }
+    if hits.length == 0: Text {
+        x: Tokens.s3; width: parent.width - 2 * Tokens.s3; height: 40px; y: Tokens.s1;
+        text: root.empty-text; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3; vertical-alignment: center; horizontal-alignment: Dir.start;
+    }
+    fl := Flickable {
+        width: parent.width; height: parent.height;
+        content-width: self.width; content-height: root.full-h;
+        for h[i] in hits: Rectangle {
+            visible: i < 8;
+            x: Tokens.s1; y: Tokens.s1 + i * 40px;
+            width: parent.width - 2 * Tokens.s1; height: 40px;
+            border-radius: Tokens.r-s;
+            background: i == root.hi ? Tokens.accent-soft : transparent;
+            accessible-role: list-item; accessible-label: h.label; accessible-item-selected: i == root.hi;
+            VerticalLayout {
+                padding-left: Tokens.s3; padding-right: Tokens.s3; alignment: center;
+                Text { text: h.label; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; overflow: elide; }
+                Text { text: h.sub; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-3; horizontal-alignment: Dir.start; overflow: elide; }
+            }
+            TouchArea { mouse-cursor: pointer; moved => { root.hi = i; } clicked => { root.pick(h.id); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- CitySearch
+// Search box + ≤8 catalog matches + chips. Rust owns ranking:
+//   1 name starts with query (he or en) · 2 a word starts with query · 3 substring · then alphabetical (UI language); cap 8.
+// On pick: add chip, clear the text, keep focus in the field, close list.
+// Dropdown opens downward; flips upward when space-below < its height (open-up computed by caller from window height).
+export component CitySearch inherits Rectangle {
+    in property <string> placeholder;          // "חיפוש עיר" / "Search cities"
+    in property <string> empty-text;           // "אין עיר בשם הזה" / "No city by that name"
+    in property <[Hit]> hits;                  // already ranked, ≤ 8
+    in property <[Chip]> chips;
+    in property <bool> open-up: false;
+    in property <string> remove-label;         // "הסרה" / "Remove" (a11y, and tooltip)
+    out property <string> query: field.text;
+    callback search(string);                   // debounce 80ms in Rust
+    callback pick(int);                        // Hit.id
+    callback remove(int);                      // Chip.id
+    in-out property <int> hi: 0;               // highlighted row
+    // Note: when `external-list` is set the owner draws the list
+    // with CityDropdown at the pane root, above later siblings and outside the ScrollView clip.
+    in property <bool> external-list: false;
+    out property <bool> list-open: field.has-focus && field.text != "";
+    out property <length> list-h: max(1, min(hits.length, 8)) * 40px + 2 * Tokens.s1;
+    out property <length> field-w: field.width;
+    out property <length> field-h: field.height;
+    public function reset() {
+        field.clear();
+        root.search("");
+        root.hi = 0;
+    }
+    public function do-pick(id: int) {
+        root.pick(id);
+        field.clear();
+        root.search("");
+        root.hi = 0;
+        field.focus-input();
+    }
+    VerticalLayout {
+        spacing: Tokens.s2;
+        field := TextField {
+            placeholder: root.placeholder;
+            edited(t) => { root.hi = 0; root.search(t); }
+            accepted => { if (hits.length > 0) { do-pick(hits[hi].id); } }
+            key(e) => {
+                if (!list-open) { return reject; }
+                if (e.text == Key.DownArrow) { root.hi = Math.mod(root.hi + 1, max(1, min(hits.length, 8))); return accept; }
+                if (e.text == Key.UpArrow) { root.hi = Math.mod(root.hi - 1 + max(1, min(hits.length, 8)), max(1, min(hits.length, 8))); return accept; }
+                if (e.text == Key.Escape) { field.clear(); root.search(""); return accept; }
+                reject
+            }
+        }
+        // Chips wrap (FlexboxLayout row-wrap is in Slint 1.19). Fallback if it misbehaves on a renderer:
+        // a horizontal Flickable row, newest first.
+        if chips.length > 0: FlexboxLayout {
+            flex-direction: Dir.row;
+                        spacing: Tokens.s2;
+            for c in chips: chip := Rectangle {
+                height: 28px;
+                border-radius: Tokens.r-s;
+                background: Tokens.hover;
+                accessible-role: list-item;
+                accessible-label: c.label;
+                FlexboxLayout {
+                    flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center;
+                    padding-left: Tokens.s2; padding-right: 2px; spacing: 2px;
+                    Text { text: c.label; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; }
+                    // remove target is its own 24×24 square inside the chip: never overlaps the label
+                    x-btn := Rectangle {
+                        width: 24px; height: 24px; border-radius: Tokens.r-s;
+                        background: xta.has-hover ? Tokens.pressed : transparent;
+                        accessible-role: button; accessible-label: root.remove-label + " " + c.label;
+                        accessible-action-default => { root.remove(c.id); }
+                        Path { width: 8px; height: 8px; stroke: Tokens.text-2; stroke-width: 1.5px; commands: "M 0 0 L 8 8 M 8 0 L 0 8"; }
+                        xta := TouchArea { mouse-cursor: pointer; clicked => { root.remove(c.id); } }
+                    }
+                }
+            }
+        }
+    }
+    if list-open && !external-list: CityDropdown {
+        x: 0; width: field.width;
+        y: open-up ? field.y - root.list-h - Tokens.s1 : field.y + field.height + Tokens.s1;
+        hits: root.hits; hi <=> root.hi; empty-text: root.empty-text;
+        pick(id) => { root.do-pick(id); }
+    }
+}
+
+// ---------------------------------------------------------------- Live
+// Sidebar row. Click frames the place on the map (Rust: camera.fit(bounds, padding 48px, 240ms)).
+export component AlertListItem inherits Rectangle {
+    in property <AlertRow> item;
+    in property <bool> selected;               // the row currently framed on the map
+    in property <string> drill-label: "תרגיל";
+    in property <bool> expandable;              // the row is a disclosure button for its place list
+    in property <bool> expanded;
+    callback activate(string);                  // click / Enter / Space (toggles when expandable)
+    callback key-nav(int);                      // -1 Up, +1 Down (parent moves focus: previous row / into the open list / next row)
+    callback escape();                          // Esc on the row: collapse if open
+    forward-focus: fs;
+    public function focus-row() { fs.focus(); }
+    // insert / remove: the row's content is drawn at frame 0, only its height grows (clip), so it is readable at once
+    in property <bool> fresh;                   // Rust: true for rows created by a new alert (not on first load, not in a flood)
+    in property <bool> leaving;                 // Rust: true for Tokens.a-base before removing the row from the model (one Timer, no per-frame work)
+    property <bool> grown: !root.fresh;
+    // always two lines, 56px (8 + 22 + 18 + 8)
+    property <length> full-h: 56px;
+    init => { root.grown = true; }
+    height: root.leaving ? 0px : root.grown ? root.full-h : 0px;
+    animate height { duration: Tokens.a-base; easing: root.leaving ? Tokens.ease-in : Tokens.ease-out; }
+    opacity: root.leaving ? 0 : 1;
+    animate opacity { duration: Tokens.a-base; easing: Tokens.ease-in; }
+    clip: true;
+    background: selected ? Tokens.accent-soft : ta.has-hover ? Tokens.hover : transparent;
+    accessible-role: button;
+    // "{kicker}, {state}, {where}, {time}" (live) · "{where}, {type}, {time}" (Earlier); the expand state is announced by the role
+    accessible-label: item.where-first ? item.where-a11y + ", " + item.threat + (item.at-a11y != "" ? ", " + item.at-a11y : "")
+        : item.threat + (item.state-word != "" ? ", " + item.state-word : "") + (item.where-a11y != "" ? ", " + item.where-a11y : "") + (item.at-a11y != "" ? ", " + item.at-a11y : "");
+    accessible-expandable: expandable;
+    accessible-expanded: expanded;
+    accessible-action-default => { activate(item.id); }
+    accessible-action-expand => { if (!expanded) { activate(item.id); } }
+    FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center;
+        padding-left: Tokens.s4; padding-right: Tokens.s4; spacing: Tokens.s3;
+        StateMarker { state: item.state; drill: item.drill; }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 0px;
+            // line 1 (live): the kicker, 16/600 text while active or early, 16/500 text-2 otherwise · badges · state word at the end.
+            // Earlier rows lead with WHERE: 16/500 text-2 (matched names 16/600 text), no state word.
+            FlexboxLayout {
+                flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center; spacing: Tokens.s2; height: 22px;
+                Text { text: item.where-first ? item.where-text : item.threat; font-family: Tokens.font; font-size: Tokens.t-title;
+                    font-weight: item.where-first ? (item.where-kind == 2 ? Tokens.w-semibold : Tokens.w-medium) : (item.active && item.state <= 1 ? Tokens.w-semibold : Tokens.w-medium);
+                    color: item.where-first ? (item.where-kind == 2 ? Tokens.text : Tokens.text-2) : (item.active && item.state <= 1 ? Tokens.text : Tokens.text-2);
+                    horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; min-width: 4 * Tokens.t-title * 0.6; }
+                // "+N" after matched names that did not fit; never shrinks or elides
+                if item.where-first && item.where-more != "": Text { text: item.where-more; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-medium; color: Tokens.text-2; vertical-alignment: center; }
+                if item.badge != "": StateBadge { text: item.badge; ink: Tokens.st-active; }
+                if item.drill: StateBadge { text: drill-label; ink: Tokens.st-drill; }
+                Rectangle { horizontal-stretch: 1; }
+                if item.state-word != "": Text { text: item.state-word; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-2; vertical-alignment: center; }
+            }
+            // line 2: glyph · where (live) or type (Earlier), elides · "ב־08:41" at the end
+            FlexboxLayout {
+                flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center; spacing: 6px; height: 18px;
+                VerticalLayout { alignment: center; ThreatGlyph { kind: item.kind; ink: item.drill ? Tokens.st-drill : item.active ? Tokens.state-color(item.state) : Tokens.text-2; width: 12px; height: 12px; } }
+                // line 2: live rows say where (kind 2: the matched names, 14/600 text; kind 1: the places, text while active; kind 0: the count form, 13/400 text-2);
+                // Earlier rows say the type. The time never elides, "+N" never elides.
+                Text { text: item.where-first ? item.threat : item.where-text; font-family: Tokens.font;
+                    font-size: !item.where-first && item.where-kind == 2 ? Tokens.t-body : Tokens.t-small;
+                    font-weight: !item.where-first && item.where-kind == 2 ? Tokens.w-semibold : Tokens.w-regular;
+                    color: !item.where-first && (item.where-kind == 2 || (item.where-kind == 1 && item.active)) ? Tokens.text : Tokens.text-2;
+                    horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; horizontal-stretch: item.where-more != "" ? 0 : 1; min-width: 2 * Tokens.t-body; }
+                if !item.where-first && item.where-more != "": Text { text: item.where-more; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; vertical-alignment: center; }
+                if !item.where-first && item.where-more != "": Rectangle { horizontal-stretch: 1; }
+                if item.at-time != "": FlexboxLayout {
+                    flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center; spacing: 0px;
+                    if item.at-pre != "": Text { text: item.at-pre; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-2; vertical-alignment: center; }
+                    at-t := Text { text: item.at-time; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; min-width: self.preferred-width; }
+                }
+            }
+        }
+        // disclosure chevron at the inline end: points forward (› LTR, ‹ RTL) when closed, turns to point down when open
+        if expandable: Rectangle {
+            width: 16px; height: 16px;
+            transform-rotation: expanded ? (Dir.rtl ? -90deg : 90deg) : 0deg;
+            animate transform-rotation { duration: Tokens.fast; easing: Tokens.ease-out; }
+            Path { width: 16px; height: 16px; stroke: Tokens.text-2; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16;
+                commands: Dir.rtl ? "M 10 4 L 6 8 L 10 12" : "M 6 4 L 10 8 L 6 12"; }
+        }
+    }
+    // hairline separator, not a box
+    Rectangle { y: parent.height - 1phx; height: 1phx; x: Tokens.s4; width: parent.width - 2 * Tokens.s4; background: Tokens.line; }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; } key-pressed(e) => {
+            if (e.text == "\n" || e.text == " ") { root.activate(item.id); return accept; }
+            if (e.text == Key.UpArrow) { root.key-nav(-1); return accept; }
+            if (e.text == Key.DownArrow) { root.key-nav(1); return accept; }
+            if (e.text == Key.Escape && root.expanded) { root.escape(); return accept; }
+            reject } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.activate(item.id); } }
+    FocusRing { show: fs.has-focus && fs.kb; x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; radius: 0px; }
+}
+
+// ---------------------------------------------------------------- expandable alert row
+// One line of the expanded place list. The model (Rust) builds the flat list already grouped, sorted and capped.
+//   kind 0 place · 1 area header · 6 foldable area header (button) · 5 "N more in this area" · 2 area summary (nationwide / 100+ places / areas past the cap) · 3 "Show all N" / "Show fewer" (id = area id when scoped to one area, else -1)
+export struct PlaceLine {
+    kind: int,
+    id: int,          // city id (kind 0) or area id (kind 1, 2)
+    label: string,    // place or area name in the UI language
+    state: int,       // per-place state: 0 active · 1 early · 2 stay nearby · 3 event over
+    drill: bool,
+    time: string,     // live countdown "0:47" · "מיידי" · shelter "90 שנ׳" · "עד סיום האירוע" · "הסתיים 23:58" · summary range
+    count: int,       // places in the area (kind 1, 2)
+    fresh: bool,      // arrived while the row was open: slides in (no motion when reduced)
+    matched: bool,    // a rule that names places matched this place: pinned first, name at weight 600 (nothing else marks it)
+    tip: string,      // "matches a rule" (a pinned matched place) for the accessible label; else ""
+    open: bool,       // area headers: the area is open (chevron down)
+    y: int,           // top of the line in px inside the list (Rust: headers are taller than place lines)
+    h: int,           // height of the line in px
+    name: string,     // area headers: the area name alone (label = "area · n places" for the accessible label)
+    sub: string,      // area headers: "9 places" / "1 place"
+    matches: int,     // area headers: how many places a rule matched (a folded matched area re-opens when it grows)
+}
+
+// The sidebar row plus its in-flow place list. Slint has no z-order, so the list pushes the rows below it down.
+// Only one row is open at a time: the parent owns `open-id` and passes expanded = (open-id == item.id).
+export component AlertRowExpanded inherits VerticalLayout {
+    in property <AlertRow> item;
+    in property <bool> selected;
+    in property <bool> expanded;
+    in property <[PlaceLine]> lines;
+    in property <string> list-label;            // "21 מקומות בהתרעה" / "21 places in this alert"
+    in property <int> highlighted: -1;          // city id framed from inside the list
+    in property <bool> capped-scroll;           // "Show all" pressed: the list scrolls inside a 336px cap
+    in property <string> drill-label: "תרגיל";
+    callback toggle(string);                    // first click: expand + frame the whole event · second click: collapse
+    callback frame-place(int);                  // click / Enter on a place: frame just that place + highlight
+    callback frame-area(int);                   // click / Enter on an area summary: frame the area, open its places
+    callback fold-area(int, bool, int);                    // click / Enter on a foldable area header (kind 6): open or fold its places
+    callback hover-place(int, bool);            // one 400ms stroke pulse on enter; none with reduced motion
+    callback show-all(int);                     // kind 3 line: -1 = whole list, else that area
+    callback row-nav(int);                      // -1 / +1 past the row or the list: parent focuses the previous / next row
+    public function focus-row() { head.focus-row(); }
+    in property <bool> want-focus;              // the parent asked for focus here (Up/Down moved the cursor to this row)
+    changed want-focus => { if (self.want-focus) { head.focus-row(); } }
+    init => { if (self.want-focus) { head.focus-row(); } }
+    property <length> line-h: 28px;
+    property <length> edge: Tokens.s4 + 4px;     // E, the list's inline-start edge for the chevron
+    property <length> lines-h: root.lines.length == 0 ? 0px : (root.lines[root.lines.length - 1].y + root.lines[root.lines.length - 1].h) * 1px;
+    property <int> cursor: 0;                   // roving focus inside the list
+
+    in property <bool> leaving;                 // Rust: the row is on its way out (a-base) before leaving the model
+    head := AlertListItem {
+        item: root.item; selected: root.selected; drill-label: root.drill-label;
+        fresh: root.item.fresh; leaving: root.leaving;
+        expandable: true; expanded: root.expanded;
+        activate(id) => { root.toggle(id); }
+        escape => { root.toggle(root.item.id); }
+        key-nav(d) => {
+            if (d > 0 && root.expanded && root.lines.length > 0) { root.cursor = 0; list-fs.focus(); }
+            else { root.row-nav(d); }
+        }
+    }
+
+    // always present (so the row can move focus into it), zero height while closed; in-flow, never a popover
+    Rectangle {
+        visible: root.expanded;
+        clip: true;
+        accessible-role: list;
+        accessible-label: root.list-label;
+        height: !root.expanded ? 0px : root.capped-scroll ? min(root.lines-h, 336px) + Tokens.s2 : root.lines-h + Tokens.s2;
+        animate height { duration: Tokens.base; easing: root.expanded ? Tokens.ease-out : Tokens.ease-in; }
+        list-fs := FocusScope {
+            property <bool> kb;
+            focus-gained(r) => { self.kb = true; }
+            key-pressed(e) => {
+                if (e.text == Key.DownArrow) { if (root.cursor < root.lines.length - 1) { root.cursor += 1; } else { root.row-nav(1); } return accept; }
+                if (e.text == Key.UpArrow) { if (root.cursor > 0) { root.cursor -= 1; } else { head.focus-row(); } return accept; }
+                if (e.text == Key.Home) { root.cursor = 0; return accept; }
+                if (e.text == Key.End) { root.cursor = root.lines.length - 1; return accept; }
+                if (e.text == Key.Escape) { head.focus-row(); root.toggle(root.item.id); return accept; }   // map framing stays
+                if (e.text == "\n" || e.text == " ") {
+                    if (root.lines[root.cursor].kind == 0) { root.frame-place(root.lines[root.cursor].id); }
+                    if (root.lines[root.cursor].kind == 2) { root.frame-area(root.lines[root.cursor].id); }
+                    if (root.lines[root.cursor].kind == 6) { root.fold-area(root.lines[root.cursor].id, root.lines[root.cursor].open, root.lines[root.cursor].matches); }
+                    if (root.lines[root.cursor].kind == 3) { root.show-all(root.lines[root.cursor].id); }
+                    return accept;
+                }
+                reject
+            }
+        }
+        Flickable {
+            y: 0; height: parent.height - Tokens.s2;
+            content-height: root.lines-h;
+            interactive: root.capped-scroll;
+            for l[i] in root.lines: Rectangle {
+                y: l.y * 1px; height: l.h * 1px; width: parent.width;
+                opacity: l.fresh ? 0 : 1;
+                init => { self.opacity = 1; }
+                animate opacity { duration: Tokens.a-base; easing: Tokens.ease-out; }
+                background: l.kind == 0 && l.id == root.highlighted ? Tokens.accent-soft : lt.has-hover && l.kind != 5 ? Tokens.hover : transparent;
+                accessible-role: list-item;   // area headers are list items too (role must be constant)
+                accessible-expandable: l.kind == 6;
+                accessible-expanded: l.kind == 6 && l.open;
+                accessible-label: l.label + (l.count > 0 && l.kind != 6 ? ", " + l.count : "") + (l.tip != "" ? ", " + l.tip : "") + (l.time != "" ? ", " + l.time : "");
+                if l.kind == 6: FlexboxLayout {
+                    // manual RTL like every other row: the chevron and name sit at the inline start, the range at the end
+                    flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: stretch;
+                    padding-left: Dir.rtl ? Tokens.s4 : root.edge; padding-right: Dir.rtl ? root.edge : Tokens.s4;
+                    spacing: 4px;
+                    // fold chevron: closed › LTR / ‹ RTL, open rotates 90 deg to point down (instant with reduced motion)
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: Tokens.area-chev; height: Tokens.area-chev;
+                            transform-rotation: l.open ? (Dir.rtl ? -90deg : 90deg) : 0deg;
+                            animate transform-rotation { duration: Tokens.fast; easing: Tokens.ease-out; }
+                            Path { width: parent.width; height: parent.height; stroke: Tokens.text-2; stroke-width: 2px; viewbox-width: 16; viewbox-height: 16;
+                                commands: Dir.rtl ? "M 10 3 L 5 8 L 10 13" : "M 6 3 L 11 8 L 6 13"; }
+                        }
+                    }
+                    Text { text: l.name; font-family: Tokens.font; font-size: Tokens.area-head-size; font-weight: Tokens.w-semibold; color: Tokens.text; vertical-alignment: center; overflow: elide; min-width: min(self.preferred-width, 100px); }
+                    Text { text: "\u{b7} " + l.sub; font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3; vertical-alignment: center; overflow: elide; horizontal-stretch: 0; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: l.time; font-family: Tokens.mono; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3; vertical-alignment: center; horizontal-alignment: Dir.end; }
+                }
+                if l.kind != 6: GridLayout {
+                    // the marker sits one indent in from the list edge; "N more in this area" aligns with the place names (indent + marker + gap)
+                    padding-left: Dir.rtl ? Tokens.s4 : (l.kind == 0 ? root.edge + Tokens.place-indent : l.kind == 5 ? root.edge + Tokens.place-indent + 12px + Tokens.s2 : Tokens.s4 + 12px + Tokens.s3);
+                    padding-right: Dir.rtl ? (l.kind == 0 ? root.edge + Tokens.place-indent : l.kind == 5 ? root.edge + Tokens.place-indent + 12px + Tokens.s2 : Tokens.s4 + 12px + Tokens.s3) : Tokens.s4;
+                    spacing: Tokens.s2;
+                    if l.kind == 0: VerticalLayout { col: Dir.rtl ? 2 : 0; row: 0; alignment: center; StateMarker { state: l.state; drill: l.drill; } }
+                    HorizontalLayout {
+                        col: 1; row: 0; horizontal-stretch: 1; spacing: Tokens.s2;
+                        Text {
+                            text: l.label;
+                            horizontal-stretch: 1;
+                            font-family: Tokens.font;
+                            font-size: l.kind == 5 ? Tokens.t-caption : Tokens.t-small;
+                            font-weight: l.kind == 2 ? Tokens.w-semibold : (l.kind == 0 && (l.matched || l.id == root.highlighted) ? Tokens.w-semibold : Tokens.w-regular);
+                            color: l.kind == 5 ? Tokens.text-3 : l.kind == 3 ? Tokens.text-2 : Tokens.text;   // D271a: the Show all link is text-2, never accent
+                            horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    Text {
+                        col: Dir.rtl ? 0 : 2; row: 0;
+                        text: l.time;
+                        font-family: l.kind == 0 && l.state == 0 ? Tokens.mono : Tokens.font;
+                        font-size: Tokens.t-caption;
+                        font-weight: Tokens.w-regular;
+                        color: l.kind == 0 && l.state == 0 ? (l.matched ? Tokens.text-2 : Tokens.text) : Tokens.text-3;
+                        horizontal-alignment: Dir.end; vertical-alignment: center;
+                    }
+                }
+                lt := TouchArea {
+                    enabled: l.kind != 5;
+                    mouse-cursor: l.kind == 5 ? default : pointer;
+                    changed has-hover => { if (l.kind == 0) { root.hover-place(l.id, self.has-hover); } }
+                    clicked => {
+                        root.cursor = i;
+                        if (l.kind == 0) { root.frame-place(l.id); }
+                        if (l.kind == 2) { root.frame-area(l.id); }
+                        if (l.kind == 3) { root.show-all(l.id); }
+                        if (l.kind == 6) { root.fold-area(l.id, l.open, l.matches); }
+                    }
+                }
+                FocusRing { show: list-fs.has-focus && list-fs.kb && root.cursor == i; x: 2px; y: 1px; width: parent.width - 4px; height: parent.height - 2px; radius: 0px; }
+            }
+        }
+    }
+}
+
+export component AlertCard inherits Rectangle {
+    in property <int> severity;                // DEPRECATED for colour (rule priority); the rule priority is not shown anywhere (D271a)
+    in property <bool> drill;
+    in property <int> state: 0;                // 0 active · 1 early · 2 stay nearby · 3 event over
+    in property <int> kind: 0;                 // ThreatGlyph kind
+    in property <string> badge;                // "עכשיו פעילה" for Tokens.badge-hold after an upgrade
+    in property <string> left;                 // DEPRECATED: no big numeral; use shelter-line
+    in property <bool> left-is-word;           // DEPRECATED
+    in property <string> shelter-line;         // "זמן התגוננות 1:30" / "Time to shelter 1:30"; "" when it doesn't apply
+    // other places: next place by state then newest stamp, up to 2 area lines, one real button
+    in property <string> next-word;            // "הבא בחשיבות" / "Next"
+    in property <string> next-place;           // "" when the event has one place
+    in property <int> next-state;
+    in property <string> next-stamp;           // "08:41:04"
+    in property <[AreaSum]> areas;             // ≤ 2, sorted
+    in property <string> all-label;            // "כל 12 המקומות · +אזור אחד" / "All 12 places · +1 area"
+    callback all-places();                     // opens the sidebar row and frames the event
+    // clarity pass. next-*, areas, all-label, more, received and the kicker are DEPRECATED (not drawn).
+    in property <string> headline;             // "ירי רקטות וטילים · שדרות" (state word replaces the threat for early / event over)
+    in property <string> when-text;            // "התרעה ב־08:41 · לפני 2 דק׳" · range "התרעות 08:39–08:41 · לפני 2 דק׳" (age from the LATEST alert) · "" when no timestamp (no age either)
+    in property <string> when-a11y;            // "התרעה ב־08:41, לפני 2 דקות" · "התרעות בין 08:39 ל־08:41, …" · "" when no timestamp
+    in property <string> todo;                 // "היכנסו למרחב המוגן" / phase line for states 1–3
+    in property <[CardName]> names;            // the place names that fit, matched first (600 text), the rest 400 text-2
+    in property <string> names-tail;           // "+9 more" / "ועוד 9" (text-2); "" when every place is named
+    in property <int> names-lines: 1;          // Rust measured: 1 or 2 text lines of 20 px
+    in property <string> names-a11y;           // the list spoken: "Givatayim, Bnei Brak, +9 more"
+    in property <string> where-text;           // "15 places · 4 areas"; "" when the list says it all. Button → all-places()
+    in property <string> where-label;          // "Show all places, 15 places · 4 areas"
+    in property <string> details-label;        // "פרטים" / "Details"
+    in-out property <bool> details-open;       // collapsed by default; not remembered across cards
+    in property <string> stamp-full;           // details: "התרעה ב־08:41:07"
+    in property <string> pager-short;          // "1/3" (LTR); shown only when count > 1
+    in property <string> phase;                // one plain line for states 1–3
+    in property <string> threat;               // "ירי רקטות וטילים"
+    in property <string> shelter-label;        // "זמן התגוננות" / "Time to shelter"
+    in property <string> shelter;              // "90 שנ׳" / "90 s" (from catalog countdown)
+    in property <string> received;             // "00:03:49"
+    in property <string> drill-label;          // "תרגיל" / "Drill"
+    in property <string> ack-label;            // "אישור" / "Acknowledge"
+    in property <string> show-label;           // "הצג במפה" / "Show on map"
+    in property <string> auto-text;            // "ייסגר אוטומטית בעוד 0:42" / "Closes by itself in 0:42"; "" when auto-ack off
+    in property <float> auto-frac: 0;          // 1 → 0 as time runs out
+    in property <int> index;                   // 0-based
+    in property <int> count;
+    in property <string> pager-text;           // "2 מתוך 3" / "2 of 3"
+    in property <string> prev-label;           // a11y: "התרעה קודמת" / "Previous alert"
+    in property <string> next-label;
+    callback ack();
+    callback prev();
+    callback next();
+    callback show-on-map();
+    width: Tokens.card-w;
+    // motion. Content is fully drawn at frame 0; motion is a 4px settle +.85→1 opacity on top.
+    in property <int> enter-seq;               // Rust bumps this when a NEW card id comes to the front (not on re-render, not on paging)
+    in property <bool> shown: true;            // false → 120ms ease-in fade; Rust drops the card after Tokens.a-fast; input passes through at once
+    in property <bool> crossfade;              // true only while the SAME event changes state (early→active, →event over); new alerts never tween colour
+    property <bool> settled: true;
+    changed enter-seq => { if (!Tokens.alert-still) { root.settled = false; settle-t.running = true; } }
+    settle-t := Timer { interval: 16ms; running: false; triggered => { root.settled = true; self.running = false; } }
+    opacity: !root.shown ? 0 : root.settled ? 1 : 0.85;
+    animate opacity { duration: Tokens.a-fast; easing: root.shown ? Tokens.ease-out : Tokens.ease-in; }
+    height: lay.preferred-height;
+    background: Tokens.raised;
+    border-radius: Tokens.r-m;
+    border-width: 1px;
+    border-color: Tokens.line;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: headline + (names-a11y != "" ? ", " + names-a11y : "") + (when-a11y != "" ? ", " + when-a11y : "") + ", " + todo + (shelter-line != "" ? ", " + shelter-line : "");
+    // state rule across the top: the card's only colour block (colour = state, never priority)
+    property <color> ink: drill ? Tokens.st-drill : Tokens.state-color(state);
+    top-rule := Rectangle { y: 0; height: 4px; background: ink; animate background { duration: root.crossfade ? Tokens.a-slow : 0ms; easing: Tokens.ease-in-out; } }
+    lay := VerticalLayout {
+        y: root.settled ? 0px : -4px;
+        animate y { duration: Tokens.a-fast; easing: Tokens.ease-out; }
+        padding: Tokens.s5; padding-top: Tokens.s5 + 4px; spacing: Tokens.s3;
+        // L1 headline 20/600: marker + glyph carry the state colour; the text stays in text ink
+        FlexboxLayout {
+            flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s2;
+            VerticalLayout { alignment: start; height: 28px; FlexboxLayout { flex-direction: Dir.row; flex-wrap: no-wrap; spacing: Tokens.s2; VerticalLayout { alignment: center; StateMarker { state: root.state; drill: root.drill; } } VerticalLayout { alignment: center; ThreatGlyph { kind: root.kind; ink: root.ink; width: 20px; height: 20px; } } } }
+            Text { text: headline; font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; horizontal-stretch: 1; }
+        }
+        // place list: plain names, matched 600 text, the rest 400 text-2, " · " between (the dot stays with the name before it),
+        // then the tail. Rust decided how many fit on at most two 20 px lines; the box clips at that height.
+        if names.length > 0: Rectangle {
+            height: root.names-lines * 20px;
+            clip: true;
+            accessible-role: text;
+            accessible-label: root.names-a11y;
+            FlexboxLayout {
+                flex-direction: Dir.row; flex-wrap: wrap; alignment: start; spacing: 4px; padding: 0px;
+                for n[i] in root.names: Text {
+                    text: i + 1 < root.names.length || root.names-tail != "" ? n.text + " \u{b7}" : n.text;
+                    font-family: Tokens.font; font-size: Tokens.t-card-places; font-weight: n.matched ? Tokens.w-semibold : Tokens.w-regular;
+                    color: n.ended ? Tokens.text-3 : n.matched ? Tokens.text : Tokens.text-2; overflow: elide; max-width: root.width - 2 * Tokens.s5;
+                }
+                if root.names-tail != "": Text { text: root.names-tail; font-family: Tokens.font; font-size: Tokens.t-card-places; font-weight: Tokens.w-regular; color: Tokens.text-2; }
+            }
+        }
+        // where-summary: the control that opens the row and frames the event (13/400 text-2 + a chevron, underline on hover, 32 px target)
+        if where-text != "": Rectangle {
+            height: Tokens.target;
+            accessible-role: button;
+            accessible-label: root.where-label;
+            accessible-action-default => { root.all-places(); }
+            FlexboxLayout {
+                flex-direction: Dir.row; flex-wrap: no-wrap; alignment: start; cross-axis-alignment: center; spacing: 4px;
+                wt := Text {
+                    text: root.where-text; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-regular; color: Tokens.text-2;
+                    vertical-alignment: center; overflow: elide;
+                }
+                Path { width: 8px; height: 12px; stroke: Tokens.text-2; stroke-width: 1.5px; viewbox-width: 8; viewbox-height: 12;
+                    commands: Dir.rtl ? "M 6 1.5 L 2 6 L 6 10.5" : "M 2 1.5 L 6 6 L 2 10.5"; }
+            }
+            Rectangle { x: 0; y: parent.height / 2 + 8px; height: 1px; width: wt.preferred-width; background: Tokens.text-2; visible: aff-ta.has-hover; }
+            aff-fs := FocusScope {
+                property <bool> kb;   // focus came from Tab, not from the pointer
+                focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+                key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.all-places(); return accept; } reject }
+            }
+            FocusRing { x: -4px; y: 2px; width: parent.width + 8px; height: parent.height - 4px; show: aff-fs.has-focus && aff-fs.kb; }
+            aff-ta := TouchArea { mouse-cursor: pointer; clicked => { root.all-places(); } }
+        }
+        // L3 when: one labelled time + relative age
+        if drill || badge != "" || when-text != "": FlexboxLayout {
+            flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center; spacing: Tokens.s2;
+            if drill: StateBadge { text: drill-label; ink: Tokens.st-drill; }
+            if badge != "": StateBadge { text: badge; ink: Tokens.st-active; }
+            Text { text: when-text; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-2; horizontal-alignment: Dir.start; horizontal-stretch: 1; }
+        }
+        // L2 what to do (14/600) + the shelter line joined to it (14/400)
+        Rectangle { height: Tokens.s1; }
+        Text { text: todo + (shelter-line != "" ? " · " + shelter-line : ""); font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: state == 3 ? Tokens.st-clear : Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; }
+        // actions
+        FlexboxLayout {
+            flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center; spacing: Tokens.s2;
+            Button { label: ack-label; kind: 2; clicked => { root.ack(); } }
+            Button { label: show-label; kind: 0; clicked => { root.show-on-map(); } }
+        }
+        // L3 footer: Details disclosure · compact pager
+        FlexboxLayout {
+            flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center; spacing: Tokens.s1; height: 32px;
+            DetailsToggle { label: details-label; open: details-open; toggled => { root.details-open = !root.details-open; } }
+            Rectangle { horizontal-stretch: 1; }
+            if count > 1: PagerButton { points-right: Dir.rtl; enabled: index > 0; label: prev-label; clicked => { root.prev(); } }
+            if count > 1: Text { text: pager-short; font-family: Tokens.mono; font-size: Tokens.t-caption; color: Tokens.text-2; vertical-alignment: center; accessible-label: pager-text; }
+            if count > 1: PagerButton { points-right: !Dir.rtl; enabled: index < count - 1; label: next-label; clicked => { root.next(); } }
+        }
+        if details-open: VerticalLayout {
+            spacing: Tokens.s1;
+            Rectangle { height: 1px; background: Tokens.line; }
+            if auto-text != "": Text { text: auto-text; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+            if stamp-full != "": Text { text: stamp-full; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+        }
+    }
+    // no drain bar; auto-close stays as behaviour, its text lives in Details
+    FocusScope {
+        key-pressed(e) => {
+            if (e.text == "\n") { root.ack(); return accept; }
+            if (e.text == Key.PageDown || e.text == (Dir.rtl ? Key.LeftArrow : Key.RightArrow)) { root.next(); return accept; }
+            if (e.text == Key.PageUp || e.text == (Dir.rtl ? Key.RightArrow : Key.LeftArrow)) { root.prev(); return accept; }
+            reject
+        }
+    }
+}
+
+// Reset-view icon on the map (target glyph). 32×32, corner at reading-end bottom.
+export component MapResetButton inherits Rectangle {
+    in property <string> label;                // "חזרה לתצוגה מלאה" / "Reset view" + " (" + Os.mod + "0)"
+    in property <int> icon: 0;                 // 0 reset view (a target), 1 show all alerts (a warning triangle), 2 legend (a list)
+    in property <bool> active: false;          // a toggle that is on (the legend is showing)
+    callback clicked();
+    width: Tokens.target; height: Tokens.target;
+    border-radius: Tokens.r-s;
+    background: ta.pressed ? Tokens.pressed : ta.has-hover ? Tokens.hover : Tokens.raised;
+    border-width: 1px; border-color: Tokens.line;
+    accessible-role: button; accessible-label: label;
+    accessible-action-default => { clicked(); }
+    // reset-view icon: a target (ring, four ticks, centre dot); the fullscreen glyph is four corner brackets
+    if icon == 0: Rectangle { width: 10px; height: 10px; border-radius: 5px; border-width: 1.5px; border-color: Tokens.text; background: transparent; }
+    if icon == 0: Path { width: 18px; height: 18px; stroke: Tokens.text; stroke-width: 1.5px; commands: "M 9 0 L 9 4 M 9 14 L 9 18 M 0 9 L 4 9 M 14 9 L 18 9"; }
+    if icon == 0: Rectangle { width: 2px; height: 2px; border-radius: 1px; background: Tokens.text; }
+    // legend icon: three dots with their lines
+    if icon == 2: Path { width: 18px; height: 18px; stroke: root.active ? Tokens.accent : Tokens.text; stroke-width: 1.5px; fill: transparent; viewbox-width: 18; viewbox-height: 18; commands: "M 2 4 L 4 4 M 7 4 L 16 4 M 2 9 L 4 9 M 7 9 L 16 9 M 2 14 L 4 14 M 7 14 L 16 14"; }
+    // show-all-alerts icon: a warning triangle with its mark
+    if icon == 1: Path { width: 18px; height: 18px; stroke: Tokens.text; stroke-width: 1.5px; fill: transparent; viewbox-width: 18; viewbox-height: 18; commands: "M 9 1.5 L 17 16 L 1 16 Z M 9 6.5 L 9 11"; }
+    if icon == 1: Rectangle { y: (parent.height - 18px) / 2 + 13px; width: 2px; height: 2px; border-radius: 1px; background: Tokens.text; }
+    // tooltip after a short hover (shows the label, shortcut included)
+    tip := Rectangle {
+        x: Dir.rtl ? parent.width + Tokens.s2 : -self.width - Tokens.s2;
+        y: (parent.height - self.height) / 2;
+        width: tip-text.preferred-width + 2 * Tokens.s3; height: 28px;
+        border-radius: Tokens.r-s; background: Tokens.raised; border-width: 1px; border-color: Tokens.line-strong;
+        opacity: (ta.has-hover || fs.has-focus) ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 120ms; delay: (ta.has-hover || fs.has-focus) ? 400ms : 0ms; }
+        tip-text := Text { text: root.label; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text; vertical-alignment: center; horizontal-alignment: center; }
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; } key-pressed(e) => { if (e.text == "\n" || e.text == " ") { root.clicked(); return accept; } reject } }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    FocusRing { x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px; show: fs.has-focus && fs.kb; }
+}
+
+// Header mute switch: icon + word. Muted = speaker-off icon and muted colour; click unmutes.
+export component MuteButton inherits Rectangle {
+    in property <bool> muted;
+    in property <string> label;               // "מושתק" / "Muted", or "השתקה" / "Mute"
+    callback clicked();
+    horizontal-stretch: 0;
+    height: Tokens.control-h;
+    preferred-width: lbl.preferred-width + 16px + 2 * Tokens.s3 + Tokens.s2;
+    border-radius: Tokens.r-s;
+    background: ta.pressed ? Tokens.pressed : ta.has-hover ? Tokens.hover : transparent;
+    accessible-role: button; accessible-checked: muted; accessible-label: label;
+    accessible-action-default => { clicked(); }
+    // speaker; waves when sound is on, a cross when it is off
+    Path {
+        x: Dir.rtl ? parent.width - Tokens.s3 - self.width : Tokens.s3;
+        width: 16px; height: 16px;
+        stroke: muted ? Tokens.text-3 : Tokens.text; stroke-width: 1.5px;
+        commands: muted
+            ? "M 1 5.5 L 4.5 5.5 L 8.5 2 L 8.5 14 L 4.5 10.5 L 1 10.5 Z M 11 5.5 L 15 10.5 M 15 5.5 L 11 10.5"
+            : "M 1 5.5 L 4.5 5.5 L 8.5 2 L 8.5 14 L 4.5 10.5 L 1 10.5 Z M 11 5 L 12.5 8 L 11 11 M 13 3 L 15 8 L 13 13";
+    }
+    lbl := Text {
+        x: Dir.rtl ? Tokens.s3 : Tokens.s3 + 16px + Tokens.s2;
+        width: parent.width - 16px - 2 * Tokens.s3 - Tokens.s2;
+        text: label; font-family: Tokens.font; font-size: Tokens.t-body;
+        font-weight: muted ? Tokens.w-regular : Tokens.w-medium;
+        color: muted ? Tokens.text-3 : Tokens.text;
+        vertical-alignment: center; horizontal-alignment: Dir.start;
+    }
+    fs := FocusScope { key-pressed(e) => { if (e.text == "\n" || e.text == " ") { root.clicked(); return accept; } reject } }
+    ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}
+
+// Connection state in the header: dot + plain word. No banners.
+export component ConnectionStatus inherits Rectangle {
+    in property <int> conn;                    // 0 connected, 1 connecting, 2 reconnecting, 3 offline
+    in property <string> label;                // "מחובר" / "Connected"; "מתחבר מחדש… 8 שנ׳"
+    in property <string> action-label;         // accessible name of the click while closed: "Open the connection log"
+    in property <string> close-label;          // ... and while the log is open: "Close the connection log"
+    in property <bool> open;                   // the log is showing: the control is a toggle (aria-expanded)
+    callback clicked();                        // toggles the connection log
+    public function focus-status() { fs.focus(); }
+    accessible-role: button; accessible-label: label + ". " + (root.open ? close-label : action-label);
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.clicked(); }
+    horizontal-stretch: 0;
+    preferred-width: line.preferred-width;
+    line := FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: center; spacing: Tokens.s2;
+        Rectangle {
+            width: 8px; height: 8px; border-radius: 4px;
+            background: conn == 0 ? Tokens.ok : conn == 3 ? transparent : Tokens.warn;
+            border-width: conn == 3 ? 2px : 0px; border-color: Tokens.bad;   // offline = hollow, shape differs
+        }
+        Text { text: label; font-family: Tokens.font; font-size: Tokens.t-small; color: conn == 3 ? Tokens.bad : (ta.has-hover ? Tokens.text : Tokens.text-2); vertical-alignment: center; }
+    }
+    fs := FocusScope {
+        property <bool> kb;   // focus came from Tab: show the ring
+        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.clicked(); return accept; } reject }
+    }
+    ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { fs.focus(); root.clicked(); } }
+    FocusRing { x: -4px; y: 0px; width: parent.width + 8px; height: parent.height; show: fs.has-focus && fs.kb; }
+}
+
+// Top-level navigation as text tabs in the app header. Active = semibold + 2px underline.
+export component NavTabs inherits Rectangle {
+    in property <[string]> items;              // Live, Rules, History, (Simulator when enabled), Settings
+    in-out property <int> selected;
+    in property <[string]> keys;               // tooltips: Os.mod + "1" …
+    callback picked(int);
+    height: Tokens.header-h;
+    accessible-role: tab-list;
+    FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; spacing: Tokens.s1;
+        for it[i] in items: Rectangle {
+            height: Tokens.header-h;
+            preferred-width: t.preferred-width + 2 * Tokens.s3;
+            accessible-role: tab; accessible-label: it; accessible-item-selected: i == selected;
+            t := Text { text: it; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: i == selected ? Tokens.w-semibold : Tokens.w-regular; color: i == selected ? Tokens.text : (ta.has-hover ? Tokens.text : Tokens.text-2); vertical-alignment: center; horizontal-alignment: center; }
+            Rectangle { y: parent.height - 2px; height: 2px; x: Tokens.s3; width: parent.width - 2 * Tokens.s3; background: i == selected ? Tokens.text : transparent; }
+            ta := TouchArea { mouse-cursor: pointer; clicked => { root.selected = i; root.picked(i); } }
+        }
+    }
+}
+
+// One line with a colour-blind-safe marker: 0 ○ neutral · 1 ✓ ok · 2 ▲ warn · 3 ■ bad.
+export component InlineNote inherits Rectangle {
+    in property <int> kind;
+    in property <string> text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: text;
+    property <color> ink: kind == 1 ? Tokens.ok : kind == 2 ? Tokens.warn : kind == 3 ? Tokens.bad : Tokens.text-2;
+    FlexboxLayout {
+        flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s2;
+        Rectangle {
+            width: 12px; height: 18px;
+            if kind == 3: Rectangle { width: 10px; height: 10px; y: 4px; background: root.ink; }
+            if kind == 0: Rectangle { width: 10px; height: 10px; y: 4px; border-radius: 5px; border-width: 2px; border-color: root.ink; }
+            if kind == 2: Path { width: 12px; height: 12px; y: 3px; fill: root.ink; viewbox-width: 12; viewbox-height: 12; commands: "M 6 0 L 12 11 L 0 11 Z"; }
+            if kind == 1: Path { width: 12px; height: 12px; y: 3px; stroke: root.ink; stroke-width: 2px; viewbox-width: 12; viewbox-height: 12; commands: "M 1 6 L 4.5 9.5 L 11 2"; }
+        }
+        Text { text: root.text; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; horizontal-stretch: 1; }
+    }
+}
+
+// The About › Updates row. Everything about updates lives here and nowhere else.
+// state: 0 up to date · 1 checking · 2 downloading · 3 ready · 4 failed · 5 available
+export component UpdateStatusRow inherits VerticalLayout {
+    in property <int> state;
+    in property <string> line;
+    in property <string> sub;
+    in property <float> percent;          // 0..100 while downloading
+    in property <string> action-label;    // "" = no button
+    in property <string> limit-note;      // rate limit: "Too many checks…" ("" = none)
+    in property <string> defer-note;      // restart deferred by an alert ("" = none)
+    in property <string> undefer-label;
+    callback action();
+    callback undefer();
+    spacing: Tokens.s1;
+    accessible-role: AccessibleRole.text;
+    accessible-label: line + (sub != "" ? ", " + sub : "");
+    if state == 3 || state == 4: InlineNote { kind: state == 3 ? 1 : 3; text: root.line; }
+    if state != 3 && state != 4: Text { text: root.line; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; }
+    if state == 2: FlexboxLayout {
+        flex-direction: Dir.row;
+        Rectangle {
+            width: 320px; height: 4px; background: Tokens.line; border-radius: 2px; clip: true;
+            accessible-role: AccessibleRole.progress-indicator;
+            // announced in quarters, not on every tick
+            accessible-value: (25 * floor(root.percent / 25)) + "%";
+            Rectangle {
+                width: parent.width * clamp(root.percent, 0, 100) / 100; height: parent.height;
+                x: Dir.rtl ? parent.width - self.width : 0px;
+                background: Tokens.accent;
+            }
+        }
+    }
+    if sub != "": Text { text: root.sub; font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2; wrap: word-wrap; horizontal-alignment: Dir.start; }
+    if limit-note != "": InlineNote { kind: 0; text: root.limit-note; }
+    if defer-note != "": FlexboxLayout {
+        flex-direction: Dir.row; spacing: Tokens.s2; cross-axis-alignment: center;
+        InlineNote { kind: 0; text: root.defer-note; horizontal-stretch: 1; }
+        Button { label: root.undefer-label; kind: 1; clicked => { root.undefer(); } }
+    }
+    if action-label != "" && defer-note == "": FlexboxLayout {
+        flex-direction: Dir.row; padding-top: Tokens.s1;
+        Button { label: root.action-label; kind: root.state == 3 ? 2 : 1; clicked => { root.action(); } }
+    }
+}
+
+
+// Section title inside a page: sentence case, weight not caps.
+export component SectionTitle inherits Text {
+    font-family: Tokens.font; font-size: Tokens.t-title; font-weight: Tokens.w-semibold;
+    color: Tokens.text; horizontal-alignment: Dir.start;
+}
+
+// The marks over the basemap bitmap. They are Slint elements so Hebrew shaping, bidi and the halo are the toolkit's;
+// Rust only decides what fits where. Nothing here takes pointer input: the map underneath keeps dragging and zooming.
+export component MapMarks inherits Rectangle {
+    in property <[MapMark]> marks;
+    in property <[MapLegendItem]> legend;
+    // live camera relative to the one the marks were laid out for: p' = p * mag + (ox, oy) for the anchors
+    in property <float> mag: 1;
+    in property <length> ox: 0px;
+    in property <length> oy: 0px;
+    background: transparent;
+    clip: true;
+    accessible-role: none;
+    function ink(state: int) -> color {
+        state == 0 ? Tokens.st-active : state == 1 ? Tokens.st-early : state == 2 ? Tokens.st-aged : state == 3 ? Tokens.st-clear : Tokens.st-drill
+    }
+    for m in root.marks: Rectangle {
+        x: m.x + m.ax * (root.mag - 1) + root.ox;
+        y: m.y + m.ay * (root.mag - 1) + root.oy;
+        width: m.w; height: m.h;
+        // Names fade in 160 ms ease-out and out 120 ms ease-in; under reduced motion they just change.
+        opacity: m.shown ? 1 : 0;
+        visible: self.opacity > 0.001;
+        animate opacity { duration: m.kind != 0 || Tokens.reduce-motion ? 0ms : m.shown ? 160ms : 120ms; easing: m.shown ? ease-out : ease-in; }
+        if m.kind == 0: Text {
+            width: 100%; height: 100%;
+            text: m.text;
+            font-family: Tokens.font;
+            // 0 alert lead, 1 other alert, then the base map: 2 city, 3 place, 4 / 9 area (EN tracked / HE),
+            // 6 / 7 water (EN italic), 8 country. Fixed px: nothing here scales with the zoom.
+            font-size: m.style == 0 || m.style == 2 ? 13px : m.style == 1 ? 12px : 11px;
+            font-weight: m.style == 0 || m.style == 2 ? 600 : m.style == 3 || m.style == 6 || m.style == 7 ? 400 : 500;
+            font-italic: m.style == 7;
+            letter-spacing: m.style == 4 ? 0.44px : m.style == 8 ? 0.66px : 0px;   // +4 % / +6 % of 11 px
+            color: m.style <= 1 ? Tokens.text : m.style == 2 ? Tokens.map-city-label : m.style == 3 ? Tokens.map-place-label : m.style == 4 || m.style == 9 ? Tokens.map-area-label : m.style == 6 || m.style == 7 ? Tokens.map-water-label : Tokens.text-3;
+            stroke: m.style == 6 || m.style == 7 ? Tokens.map-water-halo : Tokens.map-halo;
+            stroke-width: m.style == 6 || m.style == 7 ? Tokens.map-water-halo-w : Tokens.map-halo-w;
+            horizontal-alignment: center; vertical-alignment: center;
+            overflow: clip;
+        }
+        if m.kind == 1: Rectangle {
+            background: Tokens.map-badge-bg;
+            border-radius: self.width / 2;
+            border-width: 1px; border-color: root.ink(m.state);
+            ThreatGlyph {
+                kind: m.glyph; ink: root.ink(m.state);
+                width: m.w >= 24px ? Tokens.map-badge-z3-g : m.w >= 20px ? Tokens.map-badge-z2-g : Tokens.map-badge-z1-g;
+                height: self.width;
+            }
+        }
+        if m.kind == 2: Rectangle {
+            background: Tokens.map-badge-bg;
+            border-radius: self.height / 2;
+            border-width: 1px; border-color: root.ink(m.state);
+            Text {
+                text: m.text; font-family: Tokens.font; font-size: 11px; font-weight: 500;
+                color: Tokens.text; horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+    // Legend (22.13): glyph in the state colour, then the threat name, 12 px text-2, at the map's bottom-start.
+    if root.legend.length >= 2: Rectangle {
+        x: Dir.rtl ? parent.width - self.width - Tokens.s4 : Tokens.s4;
+        y: parent.height - self.height - Tokens.s4;
+        width: lg.preferred-width; height: lg.preferred-height;
+        lg := VerticalLayout {
+            spacing: 4px;
+            for it in root.legend: FlexboxLayout {
+                flex-direction: Dir.row; spacing: 6px; cross-axis-alignment: center;
+                ThreatGlyph { kind: it.glyph; ink: root.ink(it.state); width: 14px; height: 14px; }
+                Text { text: it.name; font-family: Tokens.font; font-size: 12px; color: Tokens.text-2; stroke: Tokens.map-halo; stroke-width: 2px; }
+            }
+        }
+    }
+}

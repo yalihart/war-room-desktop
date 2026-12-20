@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/warroom-core",
+    "crates/warroom-persist",
+    "crates/warroom-security",
+    "crates/warroom-update",
+    "crates/warroom",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+rust-version = "1.95"
+
+# The map is rasterised by tiny-skia on its own thread. Unoptimised, one basemap frame takes 130-200 ms, which keeps
+# the worker at 100% of a core while the camera moves; optimise only the rasteriser in dev builds.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3

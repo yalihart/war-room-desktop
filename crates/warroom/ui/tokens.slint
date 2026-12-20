@@ -1,0 +1,248 @@
+// War Room design tokens. Slint 1.19.
+// Drop next to app.slint, copy../fonts/ beside it, then:  import { Tokens, Os } from "tokens.slint";
+// One family (IBM Plex Sans Hebrew, Latin + Hebrew) + IBM Plex Mono for numerals only.
+// Fonts are bundled so Windows, macOS and Linux render identically (Slint registers imported.ttf files).
+
+import "fonts/IBMPlexSansHebrew-Regular.ttf";
+import "fonts/IBMPlexSansHebrew-Medium.ttf";
+import "fonts/IBMPlexSansHebrew-SemiBold.ttf";
+import "fonts/IBMPlexMono-Regular.ttf";
+import "fonts/IBMPlexMono-Medium.ttf";
+import { Palette } from "std-widgets.slint";
+
+// Platform helpers. Slint 1.19 exposes Platform.os at compile/run time.
+export global Os {
+    // true on macOS: Cmd modifier, ⌘ glyph labels, ⌃⌘F fullscreen.
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
+    out property <bool> windows: Platform.os == OperatingSystemType.windows;
+    out property <bool> linux: !mac && !windows;
+    // Shortcut labels. Use these everywhere a shortcut is printed (tooltips, menus, hints).
+    out property <string> mod: mac ? "⌘" : "Ctrl+";
+    out property <string> shift: mac ? "⇧" : "Shift+";
+    out property <string> fullscreen-keys: mac ? "⌃⌘F" : "F11";
+    // macOS scales by whole points (1x/2x); Windows/Linux may be 1.25/1.5/1.75.
+    // For hairlines use `1phx` inside components (not allowed in a global) so they stay 1 device pixel.
+}
+
+// Reading direction. Replaces the `Dir` global in app.slint (delete that one, import this).
+// Content mirrors in Hebrew; OS window controls never do (they are native, see).
+export global Dir {
+    in-out property <bool> rtl: false;
+    // Use on any FlexboxLayout that holds a start→end row: it mirrors for free.
+    out property <FlexboxLayoutDirection> row: rtl ? FlexboxLayoutDirection.row-reverse : FlexboxLayoutDirection.row;
+    out property <TextHorizontalAlignment> start: rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+    out property <TextHorizontalAlignment> end: rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
+}
+
+export global Tokens {
+    // ---- mode ----------------------------------------------------------
+    // Follow the OS by default; Settings > Appearance may override (0 system, 1 light, 2 dark).
+    in-out property <int> appearance: 0;
+    out property <bool> dark: appearance == 2 || (appearance == 0 && Palette.color-scheme != ColorScheme.light);
+    // Set from Rust on start-up from the OS setting (Windows: SPI_GETCLIENTAREAANIMATION,
+    // macOS: NSWorkspace.accessibilityDisplayShouldReduceMotion, GNOME: org.gnome.desktop.interface enable-animations).
+    // ---- motion preference  --------------------------------
+    in-out property <int> motion: 1;                 // Settings → Animations: 0 Off · 1 System · 2 On
+    in-out property <bool> os-reduce-motion: false;  // Rust reads the OS setting at start + on change (Windows SPI_GETCLIENTAREAANIMATION, macOS accessibilityDisplayShouldReduceMotion, GNOME enable-animations)
+    in-out property <bool> flood: false;             // Rust flood guard: ≥5 alerts within 1 s → true until 2 s with no new alert
+    out property <bool> reduce-motion: motion == 0 || (motion == 1 && os-reduce-motion);
+    out property <bool> alert-still: reduce-motion || flood;   // alert-path motion off (card enter/leave, row insert/remove, cross-fades, camera)
+
+    // ---- neutral colours (grayscale first; AA checked) ----
+    out property <color> bg:        dark ? #111315 : #f6f5f2;   // window / map surround
+    out property <color> surface:   dark ? #181b1f : #ffffff;   // sidebar, editor panes
+    out property <color> raised:    dark ? #20242a : #ffffff;   // alert card, dropdown
+    out property <color> hover:     dark ? #262b32 : #eeece7;
+    // Segmented controls (Designer round 2): sunken track, elevated selected segment.
+    out property <color> seg-track:    dark ? #14171b : #ebe9e4;
+    out property <color> seg-selected: dark ? #2a2f3a : #ffffff;
+    out property <color> pressed:   dark ? #2e343c : #e4e1da;
+    out property <color> line:      dark ? #2a2f36 : #dedcd6;   // hairlines only, never boxes
+    out property <color> line-strong: dark ? #6a717b : #8a877f; // control outlines, 3:1 non-text contrast (WCAG 1.4.11)
+    out property <color> text:      dark ? #eceef0 : #16181b;   // 13.4:1 / 16.3:1 (worst surface)
+    out property <color> text-2:    dark ? #a3a9b1 : #4e545b;   // 6.6:1 / 7.0:1
+    out property <color> text-3:    dark ? #868d96 : #646a71;   // 4.65:1 / 5.0:1 (floor for any text)
+    out property <color> disabled:  dark ? #5b6169 : #a9aaa6;   // disabled controls only, not copy
+
+    // The one accent: selection, focus ring, primary button, links. Never used for alerts.
+    out property <color> accent:      dark ? #7aa7ff : #1f5fd1;
+    out property <color> accent-ink:  dark ? #0b1220 : #ffffff;  // text on accent fill
+    out property <color> accent-soft: dark ? #1d2a44 : #e6eefc;  // selected row wash
+    out property <color> focus:       accent;
+    // rule-matched place and the area headers of the expanded list.
+    out property <length> area-head-size: 14px;                 // = t-body, weight 600, colour text
+    out property <length> area-head-h: 32px;
+    out property <length> area-gap: 8px;                        // top margin of every area header but the first (first: 4px)
+    out property <length> area-chev: 12px;                      // fold chevron, text-2, at the inline start
+    out property <length> place-indent: 16px;                   // place lines from the list edge = chevron 12 + gap 4
+
+    // ---- alert severity (Okabe-Ito derived, colour-blind safe) ----------
+    // Always paired with a word and a marker shape; colour is never the only signal.
+    out property <color> critical:  dark ? #ff5c5c : #c8102e;   // signal red  ■ solid square · 5.15:1 / 5.4:1 worst surface
+    out property <color> high:      dark ? #f2a93b : #9a5800;   // amber       ▲ triangle
+    out property <color> medium:    dark ? #e6d34f : #6b5e00;   // yellow      ● circle
+    out property <color> low:       dark ? #a3a9b1 : #4e545b;   // neutral     ○ ring
+    out property <color> all-clear: dark ? #3fc1a0 : #0b7a60;   // bluish green ✓ tick
+    out property <color> drill:     dark ? #d79bc4 : #9c3d7e;   // reddish purple, dashed marker
+    // 10% wash behind the active card header / sidebar row of the same severity
+    out property <color> critical-wash: dark ? #3a1a1c : #fbe6e8;
+    out property <color> high-wash:     dark ? #352a17 : #f8eedd;
+    out property <color> medium-wash:   dark ? #33301a : #f4f0d6;
+    out property <color> clear-wash:    dark ? #15302a : #ddf1ea;
+
+    // ---- alert STATE colours. Colour = where the city is in its lifecycle. ----
+    // Priority (from rules) is never a colour: it's sort order + a word. Threat type is a glyph.
+    out property <color> st-active:  critical;                        // shelter now       ■ solid square
+    out property <color> st-early:   dark ? #f2a93b : #9a5800;        // early warning     ▲ solid triangle
+    out property <color> st-aged:    dark ? #f0a0a0 : #a8434f;        // stay nearby       □ hollow square  · 7.6:1 / 5.38:1
+    out property <color> st-clear:   all-clear;                       // event over        ✓ tick
+    out property <color> st-drill:   drill;                           // drill             ○ hollow ring + "תרגיל" badge
+    out property <color> st-early-wash: high-wash;
+    out property <color> st-active-wash: critical-wash;
+    // Map polygon alpha per state (CPU renderer in Rust uses the same numbers)
+    out property <float> map-fill-active: dark ? 0.45 : 0.40;   // keeps the fill red, not brown
+    out property <float> map-fill-early: 0.16;                   // lower so active out-weighs early in lightness too (CVD)
+    out property <float> map-fill-aged: 0.10;
+    out property <float> map-fill-clear: 0.15;
+    out property <float> map-fill-drill: 0.18;
+
+    // connection dot
+    out property <color> ok:   all-clear;
+    out property <color> warn: high;
+    out property <color> bad:  critical;
+
+    // Map tiles are drawn in Rust; these tint the vector overlay.
+    out property <color> map-land:    dark ? #272d35 : #ecebe6;
+    out property <color> map-border:  dark ? #6b7480 : #9c9a93;
+    out property <color> map-label:   text-2;
+    // the bundled vector basemap. The CPU renderer (vmap.rs) holds the same hexes; a test keeps them equal.
+    out property <color> map-sea:   dark ? #0a1520 : #d7dde2;
+    out property <color> map-out:   dark ? #1b2027 : #ebe9e4;    // neighbour land, one step recessed
+    out property <color> map-home:  dark ? #272d35 : #f7f6f3;    // Israel + Palestinian territories: where catalog places can be
+    out property <color> map-road:  dark ? #454e59 : #d9d6cf;
+    out property <color> map-mesh:  dark ? #353c45 : #e3e1db;
+    out property <color> map-area:  dark ? #5a6470 : #c4c1b9;
+    out property <color> map-intl:  dark ? #8b949f : #8a877f;
+    out property <color> map-coast: dark ? #5d6b7a : #a3aab1;
+    // base-map detail
+    out property <color> map-lake:  map-sea;                     // Kinneret and the Dead Sea: sea tone, 0.5 px coast
+    out property <color> map-river: dark ? #4f7ea3 : #8f98a0;    // the Jordan River, 1 px: 3.20:1 / 2.71:1 vs land
+    out property <float> map-river-op: 1;
+    out property <length> map-river-w: 1px;
+    out property <length> map-lake-w: 0.5px;
+    out property <length> map-road-z1-w: 0.75px;                 // the thin NE network, region zoom only
+    out property <float> map-road-z1-op: 0.6;
+    out property <color> map-water-label: dark ? #7189a0 : #767e86;   // 5.07:1 / 3.01:1 vs sea
+    out property <color> map-area-label:  dark ? #8d959f : #8a8f96;   // 4.58:1 / 3.01:1 vs land
+    out property <color> map-place-label: dark ? #8d959f : #8a8f96;
+    out property <color> map-city-label:  text-2;                // 6.99:1 / 7.08:1
+    out property <color> map-halo:  map-home;                    // label halo = the land colour
+    out property <length> map-halo-w: 3px;
+    // amend (30 Nov 2026, Designer): a water name's halo is the sea tone in both themes, so it does not read as a
+    // land-coloured tag on the sea. Same 3 px as every other label halo. Land and place labels keep map-halo.
+    out property <color> map-water-halo: map-sea;
+    out property <length> map-water-halo-w: 3px;
+    out property <color> map-badge-bg:   dark ? #1b2027 : #ffffff;   // the disk under a threat glyph
+    out property <length> map-badge-z1: 16px;   out property <length> map-badge-z1-g: 10px;   // country
+    out property <length> map-badge-z2: 20px;   out property <length> map-badge-z2-g: 12px;   // region
+    out property <length> map-badge-z3: 24px;   out property <length> map-badge-z3-g: 14px;   // area
+    out property <length> map-label-pad: 4px;
+
+    // ---- type ----------------------------------------------------------
+    out property <string> font: "IBM Plex Sans Hebrew";
+    out property <string> mono: "IBM Plex Mono";          // clock, countdown, shelter seconds, and the connection log (times, raw JSON)
+    out property <length> t-caption: 12px;   // lh 16  meta, timestamps
+    out property <length> t-small:   13px;   // lh 18  secondary rows
+    out property <length> t-body:    14px;   // lh 20  default
+    out property <length> t-title:   16px;   // lh 22  section titles, list primary
+    out property <length> t-card-places: 15px; // lh 20  card place list
+    out property <length> t-heading: 20px;   // lh 28  page titles (one per screen)
+    out property <length> t-alert:   28px;   // lh 34  alert card place name
+    out property <length> t-numeral: 40px;   // DEPRECATED: no big countdown numeral anywhere; kept so old call sites compile
+    out property <int> w-regular: 400;
+    out property <int> w-medium: 500;
+    out property <int> w-semibold: 600;
+
+    // ---- spacing (4/8 grid) --------------------------------------------
+    out property <length> s1: 4px;
+    out property <length> s2: 8px;
+    out property <length> s3: 12px;
+    out property <length> s4: 16px;
+    out property <length> s5: 24px;
+    out property <length> s6: 32px;
+    out property <length> s7: 48px;
+
+    // ---- sizes ---------------------------------------------------------
+    out property <length> header-h: 44px;
+    out property <length> control-h: 32px;     // inputs, buttons (desktop pointer)
+    out property <length> target: 32px;        // min pointer target; 44px on touch-capable devices
+    out property <length> row-h: 52px;         // sidebar alert row
+    out property <length> sidebar-w: 360px;
+    out property <length> sidebar-w-min: 300px;
+    out property <length> rules-list-w: 420px;   // master list, start side
+    out property <length> rules-narrow: 900px;   // below this, single column
+    out property <length> rule-row-h: 64px;      // two-line rule row
+    out property <length> rule-title: 15px;      // row line 1, weight 600, lh 20
+    out property <length> rule-insert: 2px;      // drag insertion line
+    out property <length> rule-target: 44px;     // on/off switch and row icon buttons
+    out property <length> card-w: 440px;
+    out property <length> nav-tab-h: 44px;
+    out property <length> focus-w: 2px;
+    out property <length> focus-gap: 2px;
+
+    // ---- radius --------------------------------------------------------
+    out property <length> r-s: 4px;    // inputs, chips, buttons
+    out property <length> r-m: 6px;    // dropdown, card
+    out property <length> r-pill: 999px; // toggles, connection dot only
+
+    // ---- motion (only to explain change) -------------------------------
+    // raw values (do not use in `animate` directly; use the gated ones below)
+    out property <duration> d-instant: 0ms;
+    out property <duration> d-fast: 120ms;
+    out property <duration> d-base: 180ms;
+    out property <duration> d-reorder: 150ms; // list renumber / row shift
+    out property <duration> d-slow: 240ms;    // the longest animation in the app
+    // UI motion: off with reduced motion
+    out property <duration> fast: reduce-motion ? 0ms : d-fast;   // hover, press, toggle knob, chip, chevron, dropdown open
+    out property <duration> base: reduce-motion ? 0ms : d-base;   // tab underline, expand/collapse
+    out property <duration> reorder: reduce-motion ? 0ms : d-reorder;   // rule reorder
+    out property <duration> slow: reduce-motion ? 0ms : d-slow;   // place hover pulse
+    // alert-path motion: also off during a flood
+    out property <duration> a-fast: alert-still ? 0ms : d-fast;   // card enter / leave
+    out property <duration> a-base: alert-still ? 0ms : d-base;   // sidebar row insert / remove, new place slide-in
+    out property <duration> a-slow: alert-still ? 0ms : d-slow;   // early→active and event-over cross-fades (same event only)
+    out property <duration> badge-hold: 10s;                       // "עכשיו פעילה" badge after an upgrade (not motion, stays with reduced motion)
+    out property <duration> clear-hold: 20s;                       // green "האירוע הסתיים" before moving to Earlier
+    // easings (Slint 1.19.1 `easing` type; use as `animate x { duration: Tokens.base; easing: Tokens.ease-out; }`)
+    out property <easing> ease-out: cubic-bezier(0.2, 0, 0, 1);      // entering / appearing
+    out property <easing> ease-in: cubic-bezier(0.4, 0, 1, 1);       // leaving / disappearing
+    out property <easing> ease-in-out: cubic-bezier(0.4, 0, 0.2, 1); // moving between two resting places (tab underline, colour cross-fade)
+    out property <easing> linear-e: linear;                           // timers shown as bars (auto-ack drain) only
+
+    // ---- helpers -------------------------------------------------------
+    // severity: 0 low, 1 medium, 2 high, 3 critical, 4 all-clear, 5 drill (matches AlertPriority + extras)
+    // state: 0 active (shelter), 1 early warning, 2 stay nearby (aged), 3 event over, 4 drill
+    public pure function state-color(st: int) -> color {
+        if (st == 1) { return st-early; }
+        if (st == 2) { return st-aged; }
+        if (st == 3) { return st-clear; }
+        if (st == 4) { return st-drill; }
+        return st-active;
+    }
+    // DEPRECATED for alerts. Kept for compile-compat.
+    public pure function sev(s: int) -> color {
+        if (s == 3) { return critical; }
+        if (s == 2) { return high; }
+        if (s == 1) { return medium; }
+        if (s == 4) { return all-clear; }
+        if (s == 5) { return drill; }
+        return low;
+    }
+    public pure function sev-wash(s: int) -> color {
+        if (s == 3) { return critical-wash; }
+        if (s == 2) { return high-wash; }
+        if (s == 1) { return medium-wash; }
+        if (s == 4) { return clear-wash; }
+        return transparent;
+    }
+}

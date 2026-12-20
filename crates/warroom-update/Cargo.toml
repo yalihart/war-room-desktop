@@ -1,0 +1,33 @@
+[package]
+name = "warroom-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Test seam, never in a release: lets the base URL be a loopback mock server and swaps in the TEST public key.
+update-mock = []
+
+[dependencies]
+# Blocking HTTP with timeouts and header access. native-tls is the TLS stack tokio-tungstenite already uses, so no second one.
+ureq = { version = "=3.5.2", default-features = false, features = ["native-tls"] }
+# Verify-only in the client (the private update key never touches the app).
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
+sha2 = "0.10"
+hex = "0.4"
+serde_json = "1"
+fastrand = "=2.5.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+# The integration tests talk to a loopback mock server, which only an `update-mock` build allows. Dev-only: no release build sees this.
+warroom-update = { path = ".", features = ["update-mock"] }
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }

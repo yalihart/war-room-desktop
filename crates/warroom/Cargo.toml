@@ -1,0 +1,62 @@
+[package]
+name = "warroom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "warroom"
+path = "src/main.rs"
+
+[features]
+default = []
+# Distributor release: refuse to start an unsigned binary on Windows (Authenticode).
+require-integrity = []
+# Test seam for the updater (loopback mock server + TEST key). Never in a release build; CI greps for it.
+update-mock = ["warroom-update/update-mock"]
+
+[dependencies]
+chrono = "0.4"
+# The optional news reader (news.rs): the same HTTP client, pinned like the updater's.
+ureq = { version = "=3.5.2", default-features = false, features = ["native-tls"] }
+futures-util = "0.3"
+hex = "0.4"
+raw-window-handle = "0.6"
+rodio = "0.23"
+serde_json = "1"
+sha2 = "0.10"
+slint = { version = "1.19", features = ["raw-window-handle-06", "unstable-winit-030"] }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+uuid = { version = "1", features = ["v4"] }
+warroom-core = { path = "../warroom-core" }
+warroom-persist = { path = "../warroom-persist" }
+warroom-security = { path = "../warroom-security" }
+warroom-update = { path = "../warroom-update" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_System_Threading",
+    # the tray icon (tray.rs)
+    "Win32_UI_Shell",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+] }
+
+[build-dependencies]
+sha2 = "0.10"
+hex = "0.4"
+slint-build = "1.19"
+
+[dev-dependencies]
+# Drives the real Slint components with key events in tests (the same version as `slint`; no window needed).
+i-slint-backend-testing = "=1.19.1"

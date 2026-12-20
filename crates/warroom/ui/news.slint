@@ -1,0 +1,79 @@
+// The optional news window (news.rs). Its own top-level window, so it can sit on any monitor; its place is
+// remembered. Text comes in as properties: a second window has its own copy of the globals, so it does not read L.
+import { ListView } from "std-widgets.slint";
+import { Tokens, Dir } from "tokens.slint";
+import { Button, Select } from "components.slint";
+
+export struct NewsRow { source: string, age: string, text: string, link: string }
+
+export component NewsWindow inherits Window {
+    in property <string> t-title;
+    in property <string> t-refresh;
+    in property <string> t-empty;
+    in property <string> status;          // "5 sources · 143 posts" or which source could not be read
+    in property <[string]> tabs;          // Hot, All, then one per source
+    in-out property <int> tab: 0;
+    in property <[NewsRow]> rows;
+    callback tab-picked(int);
+    callback refresh();
+    callback open(string);
+    title: root.t-title;
+    preferred-width: 520px; preferred-height: 760px;
+    min-width: 320px; min-height: 300px;
+    background: Tokens.bg;
+    VerticalLayout {
+        Rectangle {
+            height: 52px;
+            background: Tokens.surface;
+            HorizontalLayout {
+                padding-left: Tokens.s4; padding-right: Tokens.s4; padding-top: Tokens.s2; padding-bottom: Tokens.s2; spacing: Tokens.s3;
+                Select {
+                    horizontal-stretch: 1;
+                    options: root.tabs;
+                    selected: root.tab;
+                    label: root.t-title;
+                    picked(i) => { root.tab = i; root.tab-picked(i); }
+                }
+                Button { kind: 1; label: root.t-refresh; clicked => { root.refresh(); } }
+            }
+            Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+        }
+        if root.status != "": Text {
+            text: root.status;
+            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-3;
+            horizontal-alignment: Dir.start; overflow: elide;
+            height: 28px; vertical-alignment: center;
+            x: Tokens.s4; width: parent.width - 2 * Tokens.s4;
+        }
+        if root.rows.length == 0: Text {
+            text: root.t-empty;
+            font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text-3;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+            vertical-stretch: 1;
+        }
+        if root.rows.length > 0: ListView {
+            vertical-stretch: 1;
+            for r in root.rows: Rectangle {
+                height: col.preferred-height;
+                background: ta.has-hover && r.link != "" ? Tokens.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: r.source + ", " + r.age + ". " + r.text;
+                col := VerticalLayout {
+                    padding-left: Tokens.s4; padding-right: Tokens.s4; padding-top: Tokens.s3; padding-bottom: Tokens.s3; spacing: Tokens.s1;
+                    Text {
+                        text: r.age != "" ? r.source + " \u{b7} " + r.age : r.source;
+                        font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-semibold; color: Tokens.text-2;
+                        horizontal-alignment: Dir.start; overflow: elide;
+                    }
+                    Text {
+                        text: r.text;
+                        font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text;
+                        horizontal-alignment: Dir.start; wrap: word-wrap;
+                    }
+                }
+                Rectangle { y: parent.height - 1phx; height: 1phx; x: Tokens.s4; width: parent.width - 2 * Tokens.s4; background: Tokens.line; }
+                ta := TouchArea { mouse-cursor: r.link != "" ? pointer : default; clicked => { if (r.link != "") { root.open(r.link); } } }
+            }
+        }
+    }
+}

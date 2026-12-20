@@ -1,0 +1,293 @@
+# Release pipeline. Runs only when a tag v* is pushed (or by hand, as a dry run that never publishes).
+#
+#   preflight -> build (windows, macos, linux) -> sign (manifests + signatures, verified) -> publish (GitHub Release here)
+#
+# The in-app updater reads this repository's latest release anonymously; see crates/warroom-update/UPDATER-KEYS.md.
+# Secrets: WARROOM_UPDATE_SIGNING_KEY_PEM (required). Optional OS code signing: WINDOWS_CERT_PFX_BASE64,
+# WINDOWS_CERT_PASSWORD, APPLE_DEVELOPER_ID_P12_BASE64, APPLE_P12_PASSWORD, APPLE_TEAM_ID, APPLE_NOTARY_USER,
+# APPLE_NOTARY_PASSWORD. The publish job uses the built-in GITHUB_TOKEN; there is no personal access token.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, sign and verify, but do not publish (publishing only ever happens for a pushed tag)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version and tag
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          crate=$(python3 - <<'PY'
+          import re
+          s = open("Cargo.toml").read()
+          print(re.search(r'\[workspace\.package\][^\[]*?\nversion\s*=\s*"([^"]+)"', s).group(1))
+          PY
+          )
+          if [ "$REF_TYPE" = tag ]; then
+            tag=$REF_NAME
+            if [ "$tag" != "v$crate" ]; then
+              echo "::error::tag $tag does not match the crate version $crate in Cargo.toml (expected v$crate). Bump the version, commit, and tag that commit."
+              exit 1
+            fi
+          else
+            tag="v$crate"
+            echo "Manual run: dry run for $tag; nothing will be published."
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$crate" >> "$GITHUB_OUTPUT"
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: rustup toolchain install --profile minimal
+      - name: Guard script (no token, no test seam in a release)
+        run: bash crates/warroom-update/ci-no-token.sh
+      - name: Tests (crates without a window)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev
+          cargo test --locked -p warroom-core -p warroom-persist -p warroom-security -p warroom-update
+
+  build:
+    name: build ${{ matrix.platform }}
+    needs: preflight
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-universal
+            runner: macos-latest
+            target: universal
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (version from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          if [ "${{ matrix.platform }}" = macos-universal ]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
+          rustc --version
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev
+
+      - name: Build (cargo build --release -p warroom --bin warroom)
+        if: matrix.platform != 'macos-universal'
+        shell: bash
+        run: cargo build --locked --release -p warroom --bin warroom
+      - name: Build both macOS architectures and join them
+        if: matrix.platform == 'macos-universal'
+        run: |
+          set -euo pipefail
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --locked --release -p warroom --bin warroom --target "$t"
+          done
+          mkdir -p target/universal
+          lipo -create -output target/universal/warroom target/aarch64-apple-darwin/release/warroom target/x86_64-apple-darwin/release/warroom
+          lipo -info target/universal/warroom
+
+      # ---- Optional Windows Authenticode signing. Skipped unless both secrets exist. Runs BEFORE any hash or manifest. ----
+      - name: Windows signing available?
+        if: matrix.platform == 'windows-x64'
+        id: winsign
+        shell: bash
+        env:
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PW: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: if [ -n "$PFX" ] && [ -n "$PW" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "on=false" >> "$GITHUB_OUTPUT"; fi
+      - name: Windows Authenticode signing (optional)
+        if: matrix.platform == 'windows-x64' && steps.winsign.outputs.on == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PW: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX))
+          $signtool = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName | Select-Object -Last 1).FullName
+          & $signtool sign /f $pfx /p $env:PW /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 target\release\warroom.exe
+          if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
+          & $signtool verify /pa target\release\warroom.exe
+          Remove-Item $pfx -Force
+
+      # ---- macOS bundle, optional Developer ID signing and notarisation. Runs BEFORE the zip, hash and manifest. ----
+      - name: Make War Room.app
+        if: matrix.platform == 'macos-universal'
+        run: bash tool/release/make_app.sh target/universal/warroom "${{ needs.preflight.outputs.version }}" assets/sounds target/bundle
+      - name: Smoke test the bundle the way the updater treats it (ad hoc codesign + verify)
+        if: matrix.platform == 'macos-universal'
+        run: |
+          set -euo pipefail
+          cp -R "target/bundle/War Room.app" "$RUNNER_TEMP/smoke.app"
+          codesign --force --deep -s - "$RUNNER_TEMP/smoke.app"
+          codesign --verify --deep "$RUNNER_TEMP/smoke.app"
+          rm -rf "$RUNNER_TEMP/smoke.app"
+      - name: macOS signing available?
+        if: matrix.platform == 'macos-universal'
+        id: macsign
+        env:
+          P12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          PW: ${{ secrets.APPLE_P12_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          NU: ${{ secrets.APPLE_NOTARY_USER }}
+          NP: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          if [ -n "$P12" ] && [ -n "$PW" ] && [ -n "$TEAM" ]; then echo "on=true" >> "$GITHUB_OUTPUT"; else echo "on=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -n "$NU" ] && [ -n "$NP" ]; then echo "notary=true" >> "$GITHUB_OUTPUT"; else echo "notary=false" >> "$GITHUB_OUTPUT"; fi
+      - name: macOS Developer ID signing (optional)
+        if: matrix.platform == 'macos-universal' && steps.macsign.outputs.on == 'true'
+        env:
+          P12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          PW: ${{ secrets.APPLE_P12_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/build.keychain-db"
+          kpw=$(uuidgen)
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -P "$PW" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" login.keychain
+          rm -f "$RUNNER_TEMP/cert.p12"
+          identity=$(security find-identity -v -p codesigning "$kc" | grep "Developer ID Application" | grep "($TEAM)" | head -1 | awk '{print $2}')
+          [ -n "$identity" ] || { echo "::error::no Developer ID Application identity for team $TEAM in the certificate"; exit 1; }
+          codesign --force --deep --options runtime --timestamp -s "$identity" "target/bundle/War Room.app"
+          codesign --verify --deep --strict "target/bundle/War Room.app"
+      - name: macOS notarisation (optional, needs the signing above)
+        if: matrix.platform == 'macos-universal' && steps.macsign.outputs.on == 'true' && steps.macsign.outputs.notary == 'true'
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          NU: ${{ secrets.APPLE_NOTARY_USER }}
+          NP: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent "target/bundle/War Room.app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$NU" --team-id "$TEAM" --password "$NP" --wait
+          xcrun stapler staple "target/bundle/War Room.app"
+          rm -f "$RUNNER_TEMP/notarize.zip"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            windows-x64)     bin=target/release/warroom.exe ;;
+            linux-x64)       bin=target/release/warroom ;;
+            macos-universal) bin="target/bundle/War Room.app" ;;
+          esac
+          python3 tool/release/package.py "${{ matrix.platform }}" "$bin" assets/sounds dist
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: manifests, signatures, verification
+    needs: [preflight, build]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Install Rust (version from rust-toolchain.toml)
+        run: rustup toolchain install --profile minimal
+      - name: Manifests (sizes and sha256 are taken from the final, OS-signed packages)
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: python3 tool/release/manifest.py "$TAG" "${{ github.repository }}" dist
+      - name: Sign the manifests (fails if the key is not the one embedded in the app)
+        env:
+          WARROOM_UPDATE_SIGNING_KEY_PEM: ${{ secrets.WARROOM_UPDATE_SIGNING_KEY_PEM }}
+        run: bash tool/release/sign.sh dist
+      - name: Verify with the client's own verifier
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: cargo run --locked -q -p warroom-update --example verify_release -- dist "$TAG" "${{ github.repository }}"
+      - name: Checksums for people
+        run: cd dist && sha256sum warroom-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish GitHub Release
+    needs: [preflight, sign]
+    if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist
+      - name: Create the release (fails if it already exists)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists. Releases are never overwritten. Delete it by hand (and its tag if you re-tag) before running again."
+            exit 1
+          fi
+          awk -v v="$VERSION" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md || true
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          pre=()
+          case "$VERSION" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "War Room $VERSION" "${notes[@]}" "${pre[@]}" dist/*

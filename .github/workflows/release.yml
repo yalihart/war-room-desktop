@@ -1,7 +1,21 @@
-# Release pipeline. Runs only when a tag v* is pushed (or by hand, as a dry run that never publishes).
+# Release pipeline. A push to main of this repository publishes the next GitHub Release.
+# A manual run is a dry run: it builds, signs and verifies, and never publishes.
 #
 #   preflight -> build (windows, macos, linux) -> sign (manifests + signatures, verified) -> publish (GitHub Release here)
 #
+# Version: tool/release/next_version.py. No release yet -> the crate version (v0.1.0). Later pushes -> next patch,
+# unless Cargo.toml was raised above the latest release. The chosen version is stamped into the working tree
+# (not committed) so the binary, the signed manifests and the tag are the same X.Y.Z. The updater offers a
+# release only when that version is strictly newer than the running app.
+#
+# The workflow does not listen for tags: publishing creates the tag with GITHUB_TOKEN, which does not start
+# another run. Nothing is committed back to main, so a release cannot loop.
+#
+# One run at a time (cancel-in-progress: false). An older build cannot publish after a newer one. GitHub keeps
+# at most one pending run per group, so a burst of pushes may skip an intermediate commit; the next run that
+# does publish still takes a new, higher version.
+#
+# Pull requests and forks never run this workflow, so they never receive WARROOM_UPDATE_SIGNING_KEY_PEM.
 # The in-app updater reads this repository's latest release anonymously; see crates/warroom-update/UPDATER-KEYS.md.
 # Secrets: WARROOM_UPDATE_SIGNING_KEY_PEM (required). Optional OS code signing: WINDOWS_CERT_PFX_BASE64,
 # WINDOWS_CERT_PASSWORD, APPLE_DEVELOPER_ID_P12_BASE64, APPLE_P12_PASSWORD, APPLE_TEAM_ID, APPLE_NOTARY_USER,
@@ -10,12 +24,12 @@ name: release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build, sign and verify, but do not publish (publishing only ever happens for a pushed tag)'
+        description: 'Build, sign and verify, but do not publish (publishing happens only for a push to main)'
         type: boolean
         default: true
 
@@ -23,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.repository }}
   cancel-in-progress: false
 
 env:
@@ -32,39 +46,34 @@ env:
 jobs:
   preflight:
     name: preflight
+    if: github.event.repository.fork == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-22.04
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
+      sha: ${{ steps.v.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Version and tag
         id: v
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          crate=$(python3 - <<'PY'
-          import re
-          s = open("Cargo.toml").read()
-          print(re.search(r'\[workspace\.package\][^\[]*?\nversion\s*=\s*"([^"]+)"', s).group(1))
-          PY
-          )
-          if [ "$REF_TYPE" = tag ]; then
-            tag=$REF_NAME
-            if [ "$tag" != "v$crate" ]; then
-              echo "::error::tag $tag does not match the crate version $crate in Cargo.toml (expected v$crate). Bump the version, commit, and tag that commit."
-              exit 1
-            fi
-          else
-            tag="v$crate"
-            echo "Manual run: dry run for $tag; nothing will be published."
+          python3 tool/release/test_next_version.py
+          version=$(python3 tool/release/next_version.py)
+          tag="v$version"
+          python3 tool/release/stamp_version.py "$version"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "Manual run (dry_run=${DRY_RUN}): building $tag; nothing will be published."
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$crate" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install --profile minimal
       - name: Guard script (no token, no test seam in a release)
@@ -78,6 +87,7 @@ jobs:
   build:
     name: build ${{ matrix.platform }}
     needs: preflight
+    if: github.event.repository.fork == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     strategy:
       fail-fast: true
       matrix:
@@ -96,6 +106,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Stamp the release version (binary, manifests and tag must match)
+        shell: bash
+        run: python3 tool/release/stamp_version.py "${{ needs.preflight.outputs.version }}"
       - name: Install Rust (version from rust-toolchain.toml)
         shell: bash
         run: |
@@ -227,11 +241,13 @@ jobs:
   sign:
     name: manifests, signatures, verification
     needs: [preflight, build]
+    if: github.event.repository.fork == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: package-*
@@ -263,7 +279,7 @@ jobs:
   publish:
     name: publish GitHub Release
     needs: [preflight, sign]
-    if: github.ref_type == 'tag' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.fork == false
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -271,23 +287,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ needs.preflight.outputs.sha }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
           path: dist
-      - name: Create the release (fails if it already exists)
+      - name: Create the release (fails if it already exists or is not newer)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.preflight.outputs.tag }}
           VERSION: ${{ needs.preflight.outputs.version }}
+          SHA: ${{ needs.preflight.outputs.sha }}
         run: |
           set -euo pipefail
+          if [ "$SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::refusing to publish: built $SHA but this run is $GITHUB_SHA"
+            exit 1
+          fi
+          python3 tool/release/next_version.py --assert-publishable "$TAG"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::release $TAG already exists. Releases are never overwritten. Delete it by hand (and its tag if you re-tag) before running again."
+            echo "::error::release $TAG already exists. Releases are never overwritten."
             exit 1
           fi
           awk -v v="$VERSION" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md || true
           if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
           pre=()
           case "$VERSION" in *-*) pre=(--prerelease) ;; esac
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "War Room $VERSION" "${notes[@]}" "${pre[@]}" dist/*
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "War Room $VERSION" "${notes[@]}" "${pre[@]}" dist/*

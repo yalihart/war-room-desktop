@@ -73,19 +73,29 @@ fails the build.
 
 ## 4. Releasing (GitHub Actions, `.github/workflows/release.yml`)
 
-The workflow runs only when a tag `v*` is pushed (or by hand as a dry run that never publishes). Steps:
+A push to `main` of this repository (including a merged pull request) publishes the next GitHub Release. The workflow does not
+run on pull requests, forks, or tag pushes. A manual run is a dry run that never publishes. Steps:
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml`, add a `## [X.Y.Z]` section to `CHANGELOG.md`, commit, push to main.
-2. Tag that commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must equal `v` + the crate version, or the
-   run fails in `preflight`.
-3. The workflow then: checks the version and `ci-no-token.sh`, runs the tests of the crates that need no window; builds
+1. Optionally add a `## [X.Y.Z]` section to `CHANGELOG.md`. Push or merge to `main`. Raising `version` under
+   `[workspace.package]` in `Cargo.toml` above the latest release selects that version; otherwise the first release is the
+   crate version (`v0.1.0`) and each later `main` push takes the next patch (`0.1.1`, `0.1.2`, …).
+2. `preflight` runs `tool/release/test_next_version.py`, chooses the version with `tool/release/next_version.py`, and stamps
+   that version into `Cargo.toml` and `Cargo.lock` in the working tree only (nothing is committed). The compiled
+   `CARGO_PKG_VERSION`, the signed manifest `version`, and the tag `vX.Y.Z` are therefore the same. The client offers a
+   release only when that version is strictly newer than the running app (`Version::is_newer_than`).
+3. The workflow then: checks `ci-no-token.sh` and runs the tests of the crates that need no window; builds
    `cargo build --release -p warroom --bin warroom` on Windows (x86_64-pc-windows-msvc), macOS (aarch64 and x86_64 joined with `lipo`
    into one universal binary, because the client names every Mac `macos-universal`) and Ubuntu 22.04 (x86_64); optionally signs the OS
    binaries; packages them; computes size and sha256 **after** any OS signing; writes the three manifests; signs each manifest;
-   verifies them with the client's own verifier (`examples/verify_release.rs`); and creates the Release `vX.Y.Z` in this repository
-   with the built-in `GITHUB_TOKEN` (only the publish job has `contents: write`). It fails if the Release already exists, and it never
-   overwrites one. A tag with a `-suffix` (for example `v0.2.0-rc.1`) is published as a pre-release, which clients ignore.
+   verifies them with the client's own verifier (`examples/verify_release.rs`); and creates the Release `vX.Y.Z` on the commit
+   that was built, with the built-in `GITHUB_TOKEN` (only the publish job has `contents: write`). It fails if that tag or
+   Release already exists, or if the version is not strictly newer than every published release, and it never overwrites one.
+   Runs are serialized (`cancel-in-progress: false`) so two pushes cannot take the same version and an older build cannot
+   publish after a newer one. GitHub keeps at most one pending run, so a burst of pushes may skip an intermediate commit; the
+   next publish still takes a new, higher version. Creating the tag with `GITHUB_TOKEN` does not start another workflow run,
+   and the version stamp is not committed, so a release cannot loop.
 4. To rehearse: Actions, "release", Run workflow (dry run on). It builds, signs and verifies, and keeps the assets as a run artifact.
+   Publishing never happens from a manual run.
 
 | Asset (per release) | What |
 |---|---|
@@ -108,13 +118,13 @@ the first download. Adding the optional secrets turns on Authenticode / Develope
 computed, with no workflow change. Note: after an in-app update the client re-signs a Mac bundle ad hoc (section 5), which replaces a
 Developer ID signature on that machine.
 
-Moving the key into CI means the key is as safe as the repository's Actions secrets: anyone who can push a tag, or edit the workflow
-on main, can sign a release. Keep branch and tag protection on, and keep an offline copy of the key (section 2).
+Moving the key into CI means the key is as safe as the repository's Actions secrets: anyone who can push to main, or edit the workflow
+on main, can sign a release. Pull requests and forks do not receive the key. Keep branch protection on, and keep an offline copy of the key (section 2).
 
 ## 5. Things the maintainer must decide or do
 
 * The channel is this repository's Releases. There is deliberately no token path in the client.
-* Publishing the first release needs the maintainer's OK.
+* The first push to `main` after this workflow is on `main` publishes `v0.1.0`. Later pushes publish the next patch.
 * `integrity.wr` is checked only when the package ships one: the SHA-256 of the whole binary (the same check the app makes at start).
 * **Master-only "Publish update (fallback)" row** is not built: there is no master build and no
   `keyring` in the tree.

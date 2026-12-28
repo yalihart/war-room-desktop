@@ -103,12 +103,13 @@ Standard X11 or Wayland desktop libraries are loaded at runtime.
 
 ## Releasing (maintainers)
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml`, add a `## [X.Y.Z]` entry to `CHANGELOG.md`, and push to `main`.
-2. Tag the commit and push the tag:
-   ```sh
-   git tag vX.Y.Z && git push origin vX.Y.Z
-   ```
-3. The `release` workflow builds Windows, macOS (universal), and Linux packages, signs the update manifests with `WARROOM_UPDATE_SIGNING_KEY_PEM`, verifies the signatures using the app's own verifier, and publishes a GitHub Release in this repository.
+Every push to `main` (including a merged pull request) publishes the next GitHub Release. No manual tag is required.
+
+1. Optionally add a `## [X.Y.Z]` entry to `CHANGELOG.md` for the notes. If that section is missing, the release uses GitHub's generated notes.
+2. Push or merge to `main`. The `release` workflow chooses the version, stamps it into the build (the committed `Cargo.toml` is left unchanged), builds Windows, macOS (universal), and Linux packages, signs the update manifests with `WARROOM_UPDATE_SIGNING_KEY_PEM`, verifies the signatures using the app's own verifier, and publishes a GitHub Release tagged `vX.Y.Z` on the commit that was built.
+3. The first release is `v0.1.0`. Each later change to `main` gets the next patch (`0.1.1`, `0.1.2`, …). To jump the minor or major number, raise `version` under `[workspace.package]` in `Cargo.toml` above the latest release; that version is used instead.
+
+The version compiled into the binaries equals the release tag and the signed manifests, so the in-app updater sees each new release as newer. Pull requests and forks do not run this workflow and never receive the signing key. A manual run from the Actions tab is a dry run: it builds, signs, and verifies, and does not publish.
 
 Required secrets, optional OS code-signing secrets, asset names, and the dry-run option are documented in [`crates/warroom-update/UPDATER-KEYS.md`](crates/warroom-update/UPDATER-KEYS.md) (section 4).
 

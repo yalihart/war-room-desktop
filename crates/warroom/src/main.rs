@@ -2487,13 +2487,19 @@ fn wire(
     let ui_sound = ui.as_weak();
     ui.on_set_sound(move |role, idx| {
         let Some(ui) = ui_sound.upgrade() else { return };
-        let Some(choice) = warroom_core::sounds::CATALOG.get(idx.max(0) as usize) else { return };
+        let idx = idx.max(0) as usize;
+        let id = if role == 2 {
+            warroom_core::sounds::clear_sound_choices().get(idx).map(|c| c.id.to_string())
+        } else {
+            warroom_core::sounds::CATALOG.get(idx).map(|c| c.id.to_string())
+        };
+        let Some(id) = id else { return };
         let mut s = settings_sound.borrow_mut();
         pull_volumes(&ui, &mut s);
         match role {
-            0 => s.alert_sound = choice.id.to_string(),
-            1 => s.baseline_sound = choice.id.to_string(),
-            _ => s.all_clear_sound = choice.id.to_string(),
+            0 => s.alert_sound = id,
+            1 => s.baseline_sound = id,
+            _ => s.all_clear_sound = id,
         }
         s.sanitize();
         show_sounds(&ui, &s, *lang_sound.borrow());
@@ -3112,7 +3118,18 @@ fn show_sounds(ui: &AppWindow, settings: &AppSettings, lang: Lang) {
     ui.set_rule_sound_options(ModelRc::new(VecModel::from(with_default)));
     ui.set_set_alert_idx(index_of(&settings.alert_sound));
     ui.set_set_base_idx(index_of(&settings.baseline_sound));
-    ui.set_set_clear_idx(index_of(&settings.all_clear_sound));
+    let clear_choices = warroom_core::sounds::clear_sound_choices();
+    let clear_labels: Vec<SharedString> = clear_choices
+        .iter()
+        .map(|c| if lang == Lang::He { c.he } else { c.en }.into())
+        .collect();
+    ui.set_clear_sound_options(ModelRc::new(VecModel::from(clear_labels)));
+    ui.set_set_clear_idx(
+        clear_choices
+            .iter()
+            .position(|c| c.id == settings.all_clear_sound)
+            .unwrap_or(0) as i32,
+    );
 }
 
 fn pull_volumes(ui: &AppWindow, settings: &mut AppSettings) {

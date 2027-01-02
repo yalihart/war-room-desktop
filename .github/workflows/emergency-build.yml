@@ -61,7 +61,7 @@ jobs:
           lipo -info target/universal/warroom
       - name: Make War Room.app (macOS)
         if: matrix.platform == 'macos-universal'
-        run: bash tool/release/make_app.sh target/universal/warroom "0.1.1-emergency.2" assets/sounds target/bundle
+        run: bash tool/release/make_app.sh target/universal/warroom "0.1.1-emergency.3" assets/sounds target/bundle
       - name: Package
         shell: bash
         run: |

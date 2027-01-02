@@ -217,7 +217,6 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
     l.set_settings_base_sound(tr(lang, "settings.base_sound").into());
     l.set_settings_base_sound_note(tr(lang, "settings.base_sound_note").into());
     l.set_settings_clear_sound(tr(lang, "settings.clear_sound").into());
-    l.set_settings_clear_sound_note(tr(lang, "settings.clear_sound_note").into());
     l.set_settings_preview(tr(lang, "settings.preview").into());
     l.set_settings_sound_default(tr(lang, "settings.sound_default").into());
     l.set_shortcuts(tr(lang, "shortcuts").into());

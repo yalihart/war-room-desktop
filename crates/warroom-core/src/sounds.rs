@@ -2,32 +2,10 @@
 //! An empty id means "use the alert siren" on a rule.
 
 use crate::i18n::Lang;
-use crate::model::{Alert, ThreatKind};
 
 /// Hebrew voice clip ("האירוע הסתיים") for a real all-clear from the feed.
 pub const EVENT_ENDED: &str = "event_ended";
 pub const CLEAR_TONE: &str = "clear";
-
-/// Replaces the default all-clear tone only for a live, non-test event-ended alert.
-/// A custom all-clear sound chosen by the user is kept.
-pub fn live_alert_sound(alert: &Alert, chosen: &str, live: bool) -> String {
-    let simulated = alert
-        .notification_id
-        .as_deref()
-        .is_some_and(|id| id.starts_with("sim-"));
-    let names_a_place = alert.is_nationwide || !alert.city_names_he.is_empty() || !alert.cities.is_empty();
-    if live
-        && alert.threat == ThreatKind::AllClear
-        && !alert.is_drill
-        && !simulated
-        && names_a_place
-        && chosen == CLEAR_TONE
-    {
-        EVENT_ENDED.to_string()
-    } else {
-        chosen.to_string()
-    }
-}
 
 /// True when the feed itself marks a message as a drill or a test.
 pub fn frame_marked_test(raw: &str) -> bool {
@@ -80,6 +58,21 @@ pub const CATALOG: &[SoundChoice] = &[
     SoundChoice { id: "threat6", en: "Alert tone 6", he: "צליל התרעה 6" },
     SoundChoice { id: "threat9", en: "Alert tone 9", he: "צליל התרעה 9" },
 ];
+
+/// The event-over picker lists the voice next to the old all-clear tone.
+/// Other pickers keep the shared catalog unchanged.
+pub const EVENT_ENDED_CHOICE: SoundChoice = SoundChoice {
+    id: "event_ended",
+    en: "Event ended (voice)",
+    he: "האירוע הסתיים (קולי)",
+};
+
+pub fn clear_sound_choices() -> Vec<&'static SoundChoice> {
+    let mut choices: Vec<&SoundChoice> = CATALOG.iter().collect();
+    let at = choices.iter().position(|c| c.id == CLEAR_TONE).map(|i| i + 1).unwrap_or(choices.len());
+    choices.insert(at, &EVENT_ENDED_CHOICE);
+    choices
+}
 
 pub fn label(id: &str, lang: Lang) -> &'static str {
     let Some(choice) = CATALOG.iter().find(|s| s.id == id) else {

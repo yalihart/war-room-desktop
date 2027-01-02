@@ -229,7 +229,6 @@ export global L {
     in-out property <string> settings-base_sound: "";
     in-out property <string> settings-base_sound_note: "";
     in-out property <string> settings-clear_sound: "";
-    in-out property <string> settings-clear_sound_note: "";
     in-out property <string> settings-preview: "";
     in-out property <string> settings-sound_default: "";
     in-out property <string> shortcuts: "";
@@ -770,6 +769,7 @@ export component AppWindow inherits Window {
     in-out property <int> set-base-idx: 0;
     in-out property <int> set-clear-idx: 0;
     in-out property <[string]> sound-options;
+    in-out property <[string]> clear-sound-options;
     in-out property <[string]> rule-sound-options;
     in-out property <string> sound-status: "";
     in-out property <string> about-version: "";
@@ -1684,7 +1684,7 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
-                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-clear-idx; picked(i) => { root.set-clear-idx = i; root.set-sound(2, i); } }
+                                Select { horizontal-stretch: 1; options: root.clear-sound-options; selected: root.set-clear-idx; picked(i) => { root.set-clear-idx = i; root.set-sound(2, i); } }
                                 Button { label: L.settings-preview; clicked => { root.preview-sound(2); } }
                             }
                             Slider { value <=> root.set-clear-vol; changed(v) => { root.apply-settings(); } }

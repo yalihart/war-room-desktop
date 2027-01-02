@@ -77,6 +77,10 @@ pub struct AppSettings {
     /// Primary vs backup alert feed order.
     #[serde(default)]
     pub feed_source_order: FeedSourceOrder,
+    /// Set once the old default all-clear tone has been migrated to the event-ended voice.
+    /// Later explicit choices of "clear" are kept.
+    #[serde(default)]
+    pub event_over_sound_migrated: bool,
 }
 
 fn eight() -> i8 {
@@ -105,7 +109,7 @@ fn default_baseline_sound() -> String {
     "message".into()
 }
 fn default_clear_sound() -> String {
-    "clear".into()
+    "event_ended".into()
 }
 
 impl Default for AppSettings {
@@ -137,6 +141,7 @@ impl Default for AppSettings {
             self_test_hour: 8,
             wall_window: false,
             feed_source_order: FeedSourceOrder::DirectPrimary,
+            event_over_sound_migrated: true,
         }
     }
 }
@@ -182,13 +187,31 @@ impl AppSettings {
     pub fn migrate(bytes: &[u8]) -> Option<Vec<u8>> {
         let mut v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
         let obj = v.as_object_mut()?;
-        let dropped = RETIRED_KEYS.iter().filter(|k| obj.remove(**k).is_some()).count();
-        (dropped > 0).then(|| serde_json::to_vec_pretty(&v).unwrap_or_default())
+        let mut changed = RETIRED_KEYS.iter().filter(|k| obj.remove(**k).is_some()).count() > 0;
+        if obj.get("eventOverSoundMigrated").and_then(|v| v.as_bool()) != Some(true) {
+            let old_default = match obj.get("allClearSound") {
+                None => true,
+                Some(serde_json::Value::String(s)) => s == "clear" || s.is_empty(),
+                Some(_) => false,
+            };
+            if old_default {
+                obj.insert("allClearSound".into(), serde_json::Value::String("event_ended".into()));
+            }
+            obj.insert("eventOverSoundMigrated".into(), serde_json::Value::Bool(true));
+            changed = true;
+        }
+        changed.then(|| serde_json::to_vec_pretty(&v).unwrap_or_default())
     }
 
     pub fn load(bytes: &[u8]) -> Self {
         match serde_json::from_slice::<AppSettings>(bytes) {
             Ok(mut s) => {
+                if !s.event_over_sound_migrated {
+                    if s.all_clear_sound == "clear" || s.all_clear_sound.is_empty() {
+                        s.all_clear_sound = default_clear_sound();
+                    }
+                    s.event_over_sound_migrated = true;
+                }
                 s.sanitize();
                 s
             }
@@ -245,5 +268,27 @@ mod tests {
         assert!(AppSettings::migrate(b"not json").is_none());
         // The old file still loads (unknown keys were always ignored), so a downgrade-then-upgrade is safe.
         assert_eq!(AppSettings::load(old).lang, Lang::He);
+    }
+
+    #[test]
+    fn old_default_clear_migrates_to_event_ended_and_explicit_choices_stay() {
+        assert_eq!(AppSettings::default().all_clear_sound, "event_ended");
+        assert_eq!(AppSettings::load(br#"{"lang":"he"}"#).all_clear_sound, "event_ended");
+
+        let old = br#"{"lang":"he","allClearSound":"clear","silentExit":true}"#;
+        let migrated = AppSettings::migrate(old).expect("old default is rewritten");
+        let loaded = AppSettings::load(&migrated);
+        assert_eq!(loaded.all_clear_sound, "event_ended");
+        assert!(loaded.event_over_sound_migrated);
+        assert!(AppSettings::migrate(&migrated).is_none());
+
+        let explicit = br#"{"allClearSound":"bell"}"#;
+        let kept = AppSettings::migrate(explicit).expect("marker is written");
+        assert_eq!(AppSettings::load(&kept).all_clear_sound, "bell");
+        assert_eq!(AppSettings::load(explicit).all_clear_sound, "bell");
+
+        let chosen_clear = br#"{"allClearSound":"clear","eventOverSoundMigrated":true}"#;
+        assert!(AppSettings::migrate(chosen_clear).is_none());
+        assert_eq!(AppSettings::load(chosen_clear).all_clear_sound, "clear");
     }
 }

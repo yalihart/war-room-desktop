@@ -257,9 +257,7 @@ fn alert_loop(
                     };
                     match warroom_core::parse_frame(&text, now) {
                         FrameOutcome::Alert(draft) => {
-                            let voice = live
-                                && draft.threat == ThreatKind::AllClear
-                                && !warroom_core::sounds::frame_marked_test(&text);
+                            let voice = real_live_all_clear(live, &draft, &text);
                             handle_draft(
                             &mut pipeline,
                             draft,
@@ -439,6 +437,19 @@ fn handle_draft(
     publisher.mark();
 }
 
+
+/// A live all-clear that is not a drill, a test, or a simulator message.
+/// Only these keep the event-over sound chosen in Settings.
+fn real_live_all_clear(live: bool, draft: &warroom_core::AlertDraft, raw: &str) -> bool {
+    let simulated = draft
+        .notification_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("sim-"));
+    live && draft.threat == ThreatKind::AllClear
+        && !simulated
+        && !warroom_core::sounds::frame_marked_test(raw)
+}
+
 fn select_live_voice(outcome: &mut IngestOutcome, live: bool) {
     let d = &mut outcome.decision;
     if !d.play_sound || !d.sequence.is_empty() {
@@ -447,10 +458,9 @@ fn select_live_voice(outcome: &mut IngestOutcome, live: bool) {
     let Some(fallback) = d.event_over_fallback.take() else {
         return; // generic clear tone outside rules
     };
-    let chosen = warroom_core::sounds::live_alert_sound(&outcome.alert, &d.sound_id, live);
-    if chosen == warroom_core::sounds::EVENT_ENDED {
-        d.sound_id = chosen;
-    } else {
+    // A live, real all-clear keeps the sound chosen in Settings.
+    // Tests and the simulator fall back to the generic clear tone, which silent_exit can silence.
+    if !live {
         d.sound_id = fallback;
         if d.sound_id == warroom_core::SOUND_SILENT {
             d.play_sound = false;
@@ -873,9 +883,7 @@ mod tests {
         let FrameOutcome::Alert(draft) = warroom_core::parse_frame(raw, now) else {
             return None;
         };
-        let voice = live
-            && draft.threat == ThreatKind::AllClear
-            && !warroom_core::sounds::frame_marked_test(raw);
+        let voice = real_live_all_clear(live, &draft, raw);
         let mut outcome = p.ingest_draft(draft, now)?;
         select_live_voice(&mut outcome, voice);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -969,6 +977,22 @@ mod tests {
             ..EngineSettings::default()
         });
         assert_eq!(clear_sound(&mut muted, real, true, 1_000), None);
+    }
+
+    #[test]
+    fn matched_live_all_clear_plays_the_selected_event_over_sound() {
+        let real = r#"{"type":"SYSTEM_MESSAGE","data":{"time":400,"instructionType":1,"citiesIds":[1]}}"#;
+        for chosen in ["clear", "event_ended"] {
+            let mut p = event_over_pipeline();
+            p.set_settings(EngineSettings {
+                all_clear_sound: chosen.into(),
+                silent_exit: true,
+                all_clear_volume: 0.5,
+                master_volume: 0.8,
+                ..EngineSettings::default()
+            });
+            assert_eq!(clear_sound(&mut p, real, true, 1_000).as_deref(), Some(chosen), "{chosen}");
+        }
     }
 }
 

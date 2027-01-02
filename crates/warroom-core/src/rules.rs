@@ -57,7 +57,7 @@ impl Default for EngineSettings {
             globally_muted: false,
             alert_sound: "redalert".into(),
             baseline_sound: "message".into(),
-            all_clear_sound: "clear".into(),
+            all_clear_sound: "event_ended".into(),
             silent_exit: true,
             alert_volume: 1.0,
             baseline_volume: 0.5,
@@ -80,7 +80,7 @@ impl EngineSettings {
             self.baseline_sound = "message".into();
         }
         if self.all_clear_sound.is_empty() {
-            self.all_clear_sound = "clear".into();
+            self.all_clear_sound = "event_ended".into();
         }
     }
 }
@@ -595,8 +595,10 @@ impl<'a> RuleEngine<'a> {
             let generic = !self.settings.silent_exit && !muted;
             let voice = relevant && !muted;
             let silent = !voice && !generic;
+            // Non-matched all-clears keep the generic clear tone. The event-over setting
+            // selects only the sound of a matched all-clear.
             let generic_sound = if generic {
-                self.settings.all_clear_sound.clone()
+                crate::sounds::CLEAR_TONE.to_string()
             } else {
                 SOUND_SILENT.to_string()
             };
@@ -606,7 +608,7 @@ impl<'a> RuleEngine<'a> {
                 focus_window: false,
                 play_sound: !silent,
                 sound_id: if voice {
-                    crate::sounds::CLEAR_TONE.to_string()
+                    self.settings.all_clear_sound.clone()
                 } else {
                     generic_sound.clone()
                 },
@@ -1045,7 +1047,7 @@ mod tests {
         let enabled = [event_over_rule("mine", vec![1])];
         let d = decide_clear(&enabled, &audible_clear(), a);
         assert!(d.play_sound);
-        assert_eq!(d.sound_id, "clear");
+        assert_eq!(d.sound_id, "event_ended");
         assert!(d.event_over_fallback.is_some());
         assert!(!d.popup);
     }
@@ -1057,7 +1059,7 @@ mod tests {
         let a = alert(ThreatKind::AllClear, vec![city(2, 2), city(1, 1)], false, false);
         let d = decide_clear(&[r], &settings, a);
         assert!(d.play_sound);
-        assert_eq!(d.sound_id, "clear");
+        assert_eq!(d.sound_id, "event_ended");
         assert_eq!(d.volume, settings.all_clear_volume * settings.master_volume);
     }
 
@@ -1115,7 +1117,7 @@ mod tests {
         let out = p.ingest_draft(draft, 1_000).unwrap();
         assert!(out.alert.is_nationwide);
         assert!(out.decision.play_sound);
-        assert_eq!(out.decision.sound_id, "clear");
+        assert_eq!(out.decision.sound_id, "event_ended");
         assert!(!out.decision.popup && !out.decision.focus_window);
     }
 
@@ -1197,6 +1199,32 @@ mod tests {
             assert!(d.play_sound && !d.muted);
             assert_eq!(d.event_over_fallback.as_deref(), Some(SOUND_SILENT));
         }
+    }
+
+    #[test]
+    fn matched_all_clear_plays_the_selected_event_over_sound() {
+        let rules = [event_over_rule("mine", vec![1])];
+        let matched = alert(ThreatKind::AllClear, vec![city(1, 1)], false, false);
+        for chosen in ["clear", "event_ended", "bell"] {
+            let settings = EngineSettings {
+                all_clear_sound: chosen.into(),
+                silent_exit: false,
+                ..EngineSettings::default()
+            };
+            let d = decide_clear(&rules, &settings, matched.clone());
+            assert!(d.play_sound, "{chosen}");
+            assert_eq!(d.sound_id, chosen);
+            // The generic tone stays the clear tone, even when the event-over sound is the voice.
+            assert_eq!(d.event_over_fallback.as_deref(), Some("clear"));
+        }
+        let unmatched = alert(ThreatKind::AllClear, vec![city(2, 2)], false, false);
+        let settings = EngineSettings {
+            all_clear_sound: "event_ended".into(),
+            silent_exit: false,
+            ..EngineSettings::default()
+        };
+        let d = decide_clear(&rules, &settings, unmatched);
+        assert_eq!(d.sound_id, "clear");
     }
 
     #[test]

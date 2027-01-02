@@ -42,6 +42,7 @@ export struct AlertRow {
     key: string,           // stable event id: what "open" is keyed by
     ids: string,           // comma-separated city ids the map frames for this row
     fresh: bool,           // a row created by a new alert (not on first load, not in a flood): grows in
+    rule-matched: bool,    // a place of this row matched one of the user's rules: full-contrast text and a small marker. Emphasis only, never order
 }
 
 // One area line for the card's other-places block
@@ -714,6 +715,14 @@ export component AlertListItem inherits Rectangle {
         flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center;
         padding-left: Tokens.s4; padding-right: Tokens.s4; spacing: Tokens.s3;
         StateMarker { state: item.state; drill: item.drill; }
+        // Subtle rule-matched marker: a small dot in the text colour, in the row's existing gap. Unmatched rows keep the space so the text stays aligned.
+        Rectangle {
+            width: 5px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: item.rule-matched ? Tokens.text : transparent; }
+            }
+        }
         VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 0px;
             // line 1 (live): the kicker, 16/600 text while active or early, 16/500 text-2 otherwise · badges · state word at the end.
@@ -722,7 +731,7 @@ export component AlertListItem inherits Rectangle {
                 flex-direction: Dir.row; flex-wrap: no-wrap; alignment: stretch; cross-axis-alignment: center; spacing: Tokens.s2; height: 22px;
                 Text { text: item.where-first ? item.where-text : item.threat; font-family: Tokens.font; font-size: Tokens.t-title;
                     font-weight: item.where-first ? (item.where-kind == 2 ? Tokens.w-semibold : Tokens.w-medium) : (item.active && item.state <= 1 ? Tokens.w-semibold : Tokens.w-medium);
-                    color: item.where-first ? (item.where-kind == 2 ? Tokens.text : Tokens.text-2) : (item.active && item.state <= 1 ? Tokens.text : Tokens.text-2);
+                    color: item.rule-matched ? Tokens.text : Tokens.text-2;
                     horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; min-width: 4 * Tokens.t-title * 0.6; }
                 // "+N" after matched names that did not fit; never shrinks or elides
                 if item.where-first && item.where-more != "": Text { text: item.where-more; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-medium; color: Tokens.text-2; vertical-alignment: center; }
@@ -740,7 +749,7 @@ export component AlertListItem inherits Rectangle {
                 Text { text: item.where-first ? item.threat : item.where-text; font-family: Tokens.font;
                     font-size: !item.where-first && item.where-kind == 2 ? Tokens.t-body : Tokens.t-small;
                     font-weight: !item.where-first && item.where-kind == 2 ? Tokens.w-semibold : Tokens.w-regular;
-                    color: !item.where-first && (item.where-kind == 2 || (item.where-kind == 1 && item.active)) ? Tokens.text : Tokens.text-2;
+                    color: item.rule-matched ? Tokens.text : Tokens.text-2;
                     horizontal-alignment: Dir.start; vertical-alignment: center; overflow: elide; horizontal-stretch: item.where-more != "" ? 0 : 1; min-width: 2 * Tokens.t-body; }
                 if !item.where-first && item.where-more != "": Text { text: item.where-more; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2; vertical-alignment: center; }
                 if !item.where-first && item.where-more != "": Rectangle { horizontal-stretch: 1; }

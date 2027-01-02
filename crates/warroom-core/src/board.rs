@@ -243,12 +243,8 @@ impl ActiveBoard {
                 matched_rule: matched.iter().find(|m| m.id == city.id).map(|m| m.rule.clone()).unwrap_or_default(),
             };
             let slot = slot_of(city.id, alert.threat, alert.is_drill);
-            // An early warning never overwrites a live (not yet cleared) active threat at its place.
-            if class == AlertClass::Preemptive
-                && self.at(city.id).any(|c| c.is_drill == alert.is_drill && c.class == AlertClass::Active && c.cleared_at_ms.is_none())
-            {
-                continue;
-            }
+            // A new early warning is kept beside a live active threat at the same place.
+            // It has its own slot, so it does not replace the active entry.
             // An active alert at a place under early warning upgrades it: the early entry leaves, the
             // active one takes its place and carries the upgrade badge.
             let early_slot = slot_of(city.id, ThreatKind::EarlyWarning, alert.is_drill);
@@ -528,10 +524,12 @@ mod tests {
         let mut early = alert(ThreatKind::EarlyWarning, vec![city(1, 60)], 2_000, false);
         early.priority = AlertPriority::Critical;
         board.apply_alert(&early);
-        let c = board.get(1).unwrap();
-        assert_eq!(c.threat, ThreatKind::RedAlert);
-        assert_eq!(c.state(3_000), CityState::Active);
-        assert_eq!(c.upgraded_at_ms, None);
+        let threats: Vec<_> = board.at(1).map(|c| c.threat).collect();
+        assert!(threats.contains(&ThreatKind::RedAlert));
+        assert!(threats.contains(&ThreatKind::EarlyWarning), "a new early warning stays beside the live red alert");
+        let red = board.at(1).find(|c| c.threat == ThreatKind::RedAlert).unwrap();
+        assert_eq!(red.state(3_000), CityState::Active);
+        assert_eq!(red.upgraded_at_ms, None);
     }
 
     #[test]
@@ -690,8 +688,9 @@ mod tests {
         assert_eq!(board.at(1).count(), 1, "the early entry became the active one");
         assert_eq!(board.get(1).unwrap().upgraded_at_ms, Some(2_000));
         board.apply_alert(&alert(ThreatKind::EarlyWarning, vec![city(1, 60)], 3_000, false));
-        assert_eq!(board.at(1).count(), 1, "an early warning does not sit beside a live active threat");
-        assert_eq!(board.get(1).unwrap().class, AlertClass::Active);
+        assert_eq!(board.at(1).count(), 2, "a later early warning sits beside the live active threat");
+        assert!(board.at(1).any(|c| c.class == AlertClass::Active && c.cleared_at_ms.is_none()));
+        assert!(board.at(1).any(|c| c.threat == ThreatKind::EarlyWarning));
     }
 
     #[test]

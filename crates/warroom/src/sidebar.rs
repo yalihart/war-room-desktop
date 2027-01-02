@@ -48,6 +48,7 @@ pub fn glyph_kind(threat: ThreatKind) -> i32 {
 }
 
 /// One live alert: the cities that still carry it on the board.
+#[derive(Clone)]
 pub struct Event<'a> {
     pub key: &'a str,
     /// The places of the event. In the one sort order of (state, rule priority, newest
@@ -718,6 +719,7 @@ pub fn active_rows_in(
             at_time: at_time.into(),
             at_a11y: at_a11y.into(),
             fresh: fresh("country"),
+            rule_matched: false,
             ..AlertRow::default()
         });
     }
@@ -782,6 +784,8 @@ pub fn active_rows_in(
             at_time: at_time.into(),
             at_a11y: at_a11y.into(),
             fresh: fresh(e.key),
+            // Emphasis only. A place a rule named, or an area a rule named, counts. Order is unchanged.
+            rule_matched: e.cities.iter().any(|c| c.matched),
             ..AlertRow::default()
         });
     }
@@ -1506,6 +1510,7 @@ pub fn feed_rows(
                 at_time: at_time.into(),
                 at_a11y: at_a11y.into(),
                 fresh: fresh(&g.id),
+                rule_matched: places.iter().any(|p| p.matched),
                 ..AlertRow::default()
             }
         })
@@ -1630,6 +1635,26 @@ pub fn refresh_open(
 /// How long a removed row stays, fading, before it leaves the list (Tokens.a-base).
 const LEAVE_MS: i64 = 200;
 
+
+/// Sidebar sections: Active (including stay nearby, then event over) and Early warning.
+/// Each section is newest receipt first. An upgrade writes a new receipt, so it rises.
+fn sidebar_section_order<'a>(events: &[Event<'a>]) -> (Vec<Event<'a>>, Vec<Event<'a>>) {
+    let newest = |e: &Event<'a>| e.cities.iter().map(|c| c.receipt_ms).max().unwrap_or(0);
+    let mut active: Vec<Event<'a>> = events.iter().filter(|e| e.state != CityState::Early).cloned().collect();
+    let mut early: Vec<Event<'a>> = events.iter().filter(|e| e.state == CityState::Early).cloned().collect();
+    active.sort_by(|a, b| {
+        // Live active first. Stay nearby, then event over, stay at the bottom of Active.
+        let rank = |e: &Event<'a>| match e.state {
+            CityState::StayNearby => 1,
+            CityState::EventOver => 2,
+            _ => 0,
+        };
+        rank(a).cmp(&rank(b)).then_with(|| newest(b).cmp(&newest(a))).then_with(|| a.key.cmp(b.key))
+    });
+    early.sort_by(|a, b| newest(b).cmp(&newest(a)).then_with(|| a.key.cmp(b.key)));
+    (active, early)
+}
+
 pub fn refresh_list(ui: &AppWindow, state: &ViewState, side: &mut SideUi, cities: &CityIndex, rules: &[PriorityRule], lang: Lang, now_ms: i64, flood: bool, events: &[Event<'_>]) {
     let side_w = window_side_width(ui);
     let names = AreaNames::new(cities, lang);
@@ -1646,7 +1671,10 @@ pub fn refresh_list(ui: &AppWindow, state: &ViewState, side: &mut SideUi, cities
     let new_n = events.iter().filter(|e| !known.contains(e.key)).count();
     let animate = side.painted && !flood && new_n <= 4;
     let fresh = |k: &str| animate && !known.contains(k);
-    let active = active_rows_in(events, state.nationwide.as_ref(), lang, cities, &names, side_w, now_ms, &fresh);
+    let (active_events, early_events) = sidebar_section_order(events);
+    let nat_early = state.nationwide.as_ref().is_some_and(|n| n.class == AlertClass::Preemptive);
+    let active = active_rows_in(&active_events, if nat_early { None } else { state.nationwide.as_ref() }, lang, cities, &names, side_w, now_ms, &fresh);
+    let early = active_rows_in(&early_events, if nat_early { state.nationwide.as_ref() } else { None }, lang, cities, &names, side_w, now_ms, &fresh);
     let feed = feed_rows(&earlier, lang, cities, &names, rules, side_w, &|_| false);
 
     let mut keys: HashSet<String> = HashSet::with_capacity(active.len() + feed.len());
@@ -1658,11 +1686,21 @@ pub fn refresh_list(ui: &AppWindow, state: &ViewState, side: &mut SideUi, cities
         row: AlertRow::default(),
         leaving: false,
     };
-    items.push(blank(0, tr(lang, "feed.active"), active.len() as i32));
-    if active.is_empty() {
+    items.push(blank(0, tr(lang, "feed.active"), (active.len() + early.len()) as i32));
+    if active.is_empty() && early.is_empty() {
         items.push(blank(1, String::new(), 0));
     }
+    if !active.is_empty() {
+        items.push(blank(0, tr(lang, "feed.section_active"), active.len() as i32));
+    }
     for row in active {
+        keys.insert(row.key.to_string());
+        items.push(SideItem { kind: 2, title: SharedString::default(), count: 0, row, leaving: false });
+    }
+    if !early.is_empty() {
+        items.push(blank(0, tr(lang, "feed.section_early"), early.len() as i32));
+    }
+    for row in early {
         keys.insert(row.key.to_string());
         items.push(SideItem { kind: 2, title: SharedString::default(), count: 0, row, leaving: false });
     }
@@ -3424,4 +3462,138 @@ mod tests {
         assert_ne!(n.norm(1, 1), UNKNOWN_AREA);
         assert_eq!(n.norm(-5, 1), UNKNOWN_AREA);
     }
+
+    #[test]
+    fn sidebar_sections_put_active_first_and_newest_receipt_on_top() {
+        let a_old = at(city(1, "ישן", "Old", 1, "a-old", 90), 1_000);
+        let a_new = at(city(2, "חדש", "New", 8, "a-new", 90), 5_000);
+        let e_old = early(at(city(3, "מוקדם", "Early old", 2, "e-old", 90), 2_000));
+        let e_new = early(at(city(4, "מאוחר", "Early new", 9, "e-new", 90), 6_000));
+        let all = [a_old, e_old, a_new, e_new];
+        let events = group_events(&all, 7_000, Lang::En);
+        let (active, early_rows) = sidebar_section_order(&events);
+        let keys = |rows: &[Event<'_>]| rows.iter().map(|e| e.key.to_string()).collect::<Vec<_>>();
+        assert_eq!(keys(&active), ["a-new", "a-old"]);
+        assert_eq!(keys(&early_rows), ["e-new", "e-old"]);
+    }
+
+    #[test]
+    fn an_upgrade_resets_receipt_and_moves_to_the_top_of_active() {
+        // After an upgrade the place carries the active alert's receipt, which is newer.
+        let mut upgraded = at(city(1, "שדרוג", "Upgraded", 1, "up", 90), 4_000);
+        upgraded.upgraded_at_ms = Some(4_000);
+        let other = at(city(2, "אחר", "Other", 8, "other", 90), 2_000);
+        let all = [other, upgraded];
+        let events = group_events(&all, 4_500, Lang::En);
+        let (active, early_rows) = sidebar_section_order(&events);
+        assert!(early_rows.is_empty());
+        assert_eq!(active[0].cities[0].city_id, 1);
+        assert_eq!(active[0].cities[0].receipt_ms, 4_000);
+    }
+
+    #[test]
+    fn a_new_early_warning_beside_a_live_red_alert_lands_in_the_early_section() {
+        let red = at(city(1, "תל אביב", "Tel Aviv", 1, "red", 90), 1_000);
+        let mut ew = early(at(city(1, "תל אביב", "Tel Aviv", 1, "ew", 90), 3_000));
+        ew.city_id = 1;
+        let all = [red, ew];
+        let events = group_events(&all, 4_000, Lang::En);
+        let (active, early_rows) = sidebar_section_order(&events);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].state, CityState::Active);
+        assert_eq!(early_rows.len(), 1);
+        assert_eq!(early_rows[0].state, CityState::Early);
+        assert_eq!(early_rows[0].cities[0].city_id, 1);
+    }
+
+    #[test]
+    fn stay_nearby_and_event_over_stay_at_the_bottom_of_active() {
+        let live_old = at(city(1, "חי", "Live old", 1, "live-old", 90), 1_000);
+        let live_new = at(city(2, "חדש", "Live new", 8, "live-new", 90), 4_000);
+        let mut nearby = at(city(3, "סמוך", "Nearby", 2, "nearby", 90), 8_000);
+        nearby.vivid_end_ms = 2_000;
+        let mut over = at(city(4, "נגמר", "Over", 9, "over", 90), 9_000);
+        over.cleared_at_ms = Some(9_500);
+        let all = [nearby, over, live_old, live_new];
+        let events = group_events(&all, 10_000, Lang::En);
+        let (active, early_rows) = sidebar_section_order(&events);
+        let keys: Vec<_> = active.iter().map(|e| e.key.to_string()).collect();
+        assert!(early_rows.is_empty());
+        assert_eq!(keys, ["live-new", "live-old", "nearby", "over"], "{:?}", active.iter().map(|e| e.state).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn rule_match_sets_emphasis_and_does_not_change_order() {
+        let mut matched_old = at(city(1, "כלל", "Matched", 1, "matched", 90), 1_000);
+        matched_old.matched = true;
+        let unmatched_new = at(city(2, "רגיל", "Unmatched", 8, "unmatched", 90), 5_000);
+        let mut early_matched = early(at(city(3, "מוקדם", "Early matched", 2, "early-m", 90), 3_000));
+        early_matched.matched = true;
+        let early_unmatched = early(at(city(4, "מוקדם ב", "Early unmatched", 9, "early-u", 90), 6_000));
+        let all = [matched_old, unmatched_new, early_matched, early_unmatched];
+        let events = group_events(&all, 7_000, Lang::En);
+        let (active, early_rows) = sidebar_section_order(&events);
+        let cities = warroom_core::cities::CityIndex::bundled(crate::assets::CITIES_JSON).unwrap();
+        let names = AreaNames::new(&cities, Lang::En);
+        let active_rows = active_rows_in(&active, None, Lang::En, &cities, &names, 360.0, 7_000, &|_| false);
+        let early_built = active_rows_in(&early_rows, None, Lang::En, &cities, &names, 360.0, 7_000, &|_| false);
+        assert_eq!(active_rows.iter().map(|r| r.key.to_string()).collect::<Vec<_>>(), ["unmatched", "matched"]);
+        assert!(!active_rows[0].rule_matched);
+        assert!(active_rows[1].rule_matched);
+        assert_eq!(early_built.iter().map(|r| r.key.to_string()).collect::<Vec<_>>(), ["early-u", "early-m"]);
+        assert!(!early_built[0].rule_matched);
+        assert!(early_built[1].rule_matched);
+    }
+
+
+    #[test]
+    fn earlier_rows_mark_rule_matched_groups_without_reordering_them() {
+        let group = |id: &str, he: &str, en: &str, t: i64| FeedGroup {
+            id: id.into(),
+            names_he: vec![he.into()],
+            names_en: vec![en.into()],
+            is_nationwide: false,
+            threat: ThreatKind::RedAlert,
+            priority: AlertPriority::High,
+            first_ms: t,
+            last_ms: t,
+            count: 1,
+            ended: true,
+            ended_ms: Some(t + 1_000),
+            stale: false,
+        };
+        let newer = group("newer", "חיפה - מערב", "Haifa - West", 5_000);
+        let older = group("older", "אילת", "Eilat", 1_000);
+        let groups = [&newer, &older];
+        let rule = PriorityRule {
+            id: "r".into(),
+            name: "r".into(),
+            enabled: true,
+            locked: false,
+            city_ids: vec![4],
+            area_codes: vec![],
+            threat_kinds: Vec::new(),
+            nationwide_only: false,
+            match_drills: false,
+            priority: AlertPriority::High,
+            popup: true,
+            focus_window: false,
+            play_sound: false,
+            sound_asset: None,
+            sound_repeat: 1,
+            sound_pause_s: 0,
+            then_sounds: Vec::new(),
+            repeat_until_ack: false,
+            volume: 1.0,
+            announce_cities: false,
+            event_over_sound: false,
+        };
+        let cities = CityIndex::bundled(crate::assets::CITIES_JSON).unwrap();
+        let names = AreaNames::new(&cities, Lang::En);
+        let rows = feed_rows(&groups, Lang::En, &cities, &names, &[rule], 360.0, &|_| false);
+        assert_eq!(rows.iter().map(|r| r.key.to_string()).collect::<Vec<_>>(), ["newer", "older"]);
+        assert!(!rows[0].rule_matched, "Haifa is not named by the rule");
+        assert!(rows[1].rule_matched, "Eilat is named by the rule");
+    }
+
 }

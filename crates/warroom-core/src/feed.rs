@@ -55,11 +55,10 @@ pub struct FeedGroup {
 }
 
 impl FeedGroup {
+    /// Earlier is newest first by the group's latest alert receipt. An all-clear does not
+    /// move the row: ended_ms is not a sort key.
     pub fn sort_ms(&self) -> i64 {
-        match self.ended_ms {
-            Some(t) if t > self.last_ms => t,
-            _ => self.last_ms,
-        }
+        self.last_ms
     }
 }
 
@@ -493,4 +492,22 @@ mod tests {
         let groups = group_feed(&all);
         assert!(groups.len() == 2 && groups.iter().all(|g| g.ended && g.ended_ms == Some(5_000)));
     }
+
+    #[test]
+    fn earlier_groups_are_newest_first_by_latest_alert_receipt_not_by_clear_time() {
+        // Older alert, cleared late. Newer alert, cleared earlier. Receipt order must win.
+        let feed = [
+            item_in("old", &["אילת"], &[26], 1_000, false),
+            item_in("new", &["חיפה"], &[19], 2_000, false),
+            item_in("clear-new", &["חיפה"], &[19], 3_000, true),
+            item_in("clear-old", &["אילת"], &[26], 9_000, true),
+        ];
+        let groups = group_feed(&feed);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].names_he, vec!["חיפה".to_string()], "newer receipt stays on top even if it was cleared first");
+        assert_eq!(groups[1].names_he, vec!["אילת".to_string()]);
+        assert_eq!(groups[0].sort_ms(), 2_000);
+        assert_eq!(groups[1].sort_ms(), 1_000);
+    }
+
 }

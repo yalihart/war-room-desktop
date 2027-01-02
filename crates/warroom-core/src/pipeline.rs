@@ -659,4 +659,41 @@ mod tests {
         assert!(p.dedup.len() <= DEDUP_CAP);
         assert!(p.dedup_order.len() <= DEDUP_CAP);
     }
+
+    #[test]
+    fn an_early_warning_repeat_stays_deduped_for_120_seconds() {
+        let mut p = pipeline();
+        let draft = AlertDraft {
+            kind: FrameKind::System,
+            notification_id: Some("ew-1".into()),
+            time_ms: 1_700_000_000_000,
+            threat: ThreatKind::EarlyWarning,
+            feed_id: None,
+            names_he: vec![],
+            unknown_threat: false,
+            city_ids: vec![722, 724, 742, 783],
+            is_drill: false,
+            is_nationwide: false,
+            system_text: Some("התרעה מקדימה".into()),
+        };
+        assert!(p.ingest_draft(draft.clone(), 1_000).is_some(), "first early warning is new");
+        assert!(p.ingest_draft(draft.clone(), 1_000 + 119_000).is_none(), "repeat inside 120 s is a duplicate");
+        assert!(p.ingest_draft(draft, 1_000 + 120_001).is_some(), "the same early warning after the window is new again");
+    }
+
+
+    #[test]
+    fn early_warning_after_live_red_alert_is_kept_on_the_board() {
+        let mut p = pipeline();
+        let red = r#"{"type":"ALERT","data":{"time":100,"threat":0,"cities":["חיפה"]}}"#;
+        let FrameOutcome::Alert(d) = parse_frame(red, 1_000) else { panic!("parse red") };
+        p.ingest_draft(d, 1_000).unwrap();
+        let ew = r#"{"type":"SYSTEM_MESSAGE","data":{"instructionType":0,"time":200,"titleHe":"התרעה מקדימה","citiesIds":[1],"notificationId":"ew-after-red"}}"#;
+        let FrameOutcome::Alert(d) = parse_frame(ew, 2_000) else { panic!("parse ew") };
+        p.ingest_draft(d, 2_000).unwrap();
+        let threats: Vec<_> = p.board().at(1).map(|c| c.threat).collect();
+        assert!(threats.contains(&ThreatKind::RedAlert), "{threats:?}");
+        assert!(threats.contains(&ThreatKind::EarlyWarning), "{threats:?}");
+    }
+
 }

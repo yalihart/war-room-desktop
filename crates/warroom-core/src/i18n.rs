@@ -162,6 +162,8 @@ catalog! {
     ("popup.auto", "Closes by itself in {m:ss}", "ייסגר אוטומטית בעוד {m:ss}"),
 
     ("feed.active", "Active now", "פעילות עכשיו"),
+    ("feed.section_active", "Active", "פעיל"),
+    ("feed.section_early", "Early warning", "התרעה מקדימה"),
     ("feed.recent", "Earlier", "קודמות"),
     ("feed.ended", "ENDED", "הסתיים"),
     ("feed.empty", "No alerts right now", "אין התרעות כרגע"),

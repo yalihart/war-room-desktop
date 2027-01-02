@@ -4640,7 +4640,7 @@ fn choose_audio_file(lang: Lang) -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let script = format!("POSIX path of (choose file with prompt "{title}" of type {{"mp3", "wav"}})");
+        let script = format!("POSIX path of (choose file with prompt \"{title}\" of type {{\"mp3\", \"wav\"}})");
         let out = std::process::Command::new("osascript").args(["-e", &script]).output().ok()?;
         let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return (!p.is_empty()).then(|| PathBuf::from(p));

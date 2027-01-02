@@ -1161,7 +1161,10 @@ mod verification {
             assert_eq!(settings.feed_source_order, warroom_core::FeedSourceOrder::RelayPrimary);
             assert_eq!(settings.lang, warroom_core::Lang::He);
             assert!(!settings.silent_exit);
-            assert_eq!(serde_json::to_value(&settings).unwrap(), serde_json::from_slice::<serde_json::Value>(&std::fs::read(&settings_path).unwrap()).unwrap());
+            let original: AppSettings = serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(&settings).unwrap(), serde_json::to_value(&original).unwrap());
+            assert_eq!(settings.master_volume, 0.8_f32);
+            assert_eq!(settings.all_clear_volume, 0.5_f32);
             println!("settings loaded unchanged by {}", env!("CARGO_PKG_VERSION"));
         }
     }

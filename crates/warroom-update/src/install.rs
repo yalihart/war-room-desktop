@@ -145,9 +145,20 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(PathBuf, PathBuf), InstallError
         if !st.success() {
             return Err(InstallError::Unpack("unzip failed".into()));
         }
-    } else {
-        // A bare executable.
+    } else if name.ends_with(".dmg") {
+        extract_dmg(pkg, out)?;
+    } else if name.ends_with(".appimage") {
+        // An AppImage is one executable file. It is staged as the executable and swapped in like a bare binary.
+        #[cfg(target_os = "linux")]
         fs::copy(pkg, out.join(exe_name()))?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(InstallError::Unpack("AppImage packages are only used on Linux".into()));
+    } else if name.ends_with(".exe") || !name.contains('.') || name.ends_with("warroom") {
+        // A bare executable (the Windows package).
+        fs::copy(pkg, out.join(exe_name()))?;
+    } else {
+        // Never copy an unknown package type in as if it were the executable.
+        return Err(InstallError::Unpack(format!("unknown package type: {name}")));
     }
     if let Some(app) = find_app(out) {
         let macos = app.join("Contents/MacOS");
@@ -161,6 +172,56 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(PathBuf, PathBuf), InstallError
     }
     let exe = find_file(out, &[exe_name(), "warroom", "warroom.exe"]).ok_or_else(|| InstallError::Unpack("no executable in the package".into()))?;
     Ok((exe.clone(), exe))
+}
+
+/// Mount a .dmg read-only, copy the `.app` bundle out of it into `out`, and always detach it again.
+#[cfg(target_os = "macos")]
+fn extract_dmg(pkg: &Path, out: &Path) -> Result<(), InstallError> {
+    let mnt = out.join(".dmg-mount");
+    fs::create_dir_all(&mnt)?;
+    let st = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint"])
+        .arg(&mnt)
+        .arg(pkg)
+        .status()?;
+    if !st.success() {
+        let _ = fs::remove_dir(&mnt);
+        return Err(InstallError::Unpack("hdiutil attach failed".into()));
+    }
+    let copied = match find_app(&mnt) {
+        Some(app) => {
+            let dest = out.join(app.file_name().unwrap_or_default());
+            copy_tree(&app, &dest).map_err(|e| InstallError::Unpack(format!("copying the app from the dmg: {e}")))
+        }
+        None => Err(InstallError::Unpack("no .app in the dmg".into())),
+    };
+    let detached = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mnt).status().map(|s| s.success()).unwrap_or(false);
+    if !detached {
+        let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force"]).arg(&mnt).status();
+    }
+    let _ = fs::remove_dir(&mnt);
+    copied
+}
+
+#[cfg(not(target_os = "macos"))]
+fn extract_dmg(_pkg: &Path, _out: &Path) -> Result<(), InstallError> {
+    Err(InstallError::Unpack("dmg packages are only used on macOS".into()))
+}
+
+/// The file an update replaces and relaunches.
+///
+/// Inside a running AppImage, `current_exe` is the executable in the read-only mount (`$APPDIR`), which disappears
+/// when the process exits. The AppImage runtime puts the path of the .AppImage file itself in `$APPIMAGE`; that is the
+/// file to swap and to start again. Anywhere else this is `current_exe`.
+pub fn install_exe(current_exe: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(p) = std::env::var_os("APPIMAGE") {
+        let p = PathBuf::from(p);
+        if p.is_absolute() && p.is_file() {
+            return p;
+        }
+    }
+    current_exe.to_path_buf()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -627,6 +688,62 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"new");
         assert_eq!(fs::read(d.join("War Room.app.prev/Contents/MacOS/warroom")).unwrap(), b"old");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_appimage_is_staged_as_the_executable_and_swapped_in() {
+        let d = tmp("appimage");
+        let exe = d.join("WarRoom.AppImage");
+        fs::write(&exe, b"old-appimage").unwrap();
+        let l = Layout::new(d.join("updates"));
+        let pkg = d.join("warroom-linux-x64.AppImage");
+        fs::write(&pkg, b"new-appimage").unwrap();
+        if cfg!(target_os = "linux") {
+            let staged = stage(&pkg, &v("2.0.0"), &l).unwrap();
+            assert_eq!(staged.rel, "warroom");
+            assert!(matches!(apply(&l, &exe, &v("1.0.0"), 1), Applied::Swapped { .. }));
+            assert_eq!(fs::read(&exe).unwrap(), b"new-appimage");
+            assert_eq!(fs::read(d.join("WarRoom.AppImage.prev")).unwrap(), b"old-appimage");
+        } else {
+            assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_))));
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_dmg_is_not_copied_in_as_an_executable_off_macos() {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let d = tmp("dmg");
+        let l = Layout::new(d.join("updates"));
+        let pkg = d.join("warroom-macos-universal.dmg");
+        fs::write(&pkg, b"dmg-bytes").unwrap();
+        assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_))));
+        assert!(read_staged(&l).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unknown_package_type_is_refused_instead_of_installed() {
+        let d = tmp("unknown");
+        let l = Layout::new(d.join("updates"));
+        for name in ["warroom-windows-x64-portable.zip", "package.7z", "setup.msi"] {
+            let pkg = d.join(name);
+            fs::write(&pkg, b"whatever").unwrap();
+            // .zip on Unix is unpacked by unzip/ditto and fails there; on Windows it is refused outright.
+            assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_) | InstallError::Io(_))), "{name}");
+        }
+        assert!(read_staged(&l).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn install_exe_is_current_exe_outside_an_appimage() {
+        let exe = PathBuf::from("/opt/warroom/warroom");
+        if std::env::var_os("APPIMAGE").is_none() {
+            assert_eq!(install_exe(&exe), exe);
+        }
     }
 
     #[test]

@@ -109,6 +109,8 @@ def png_icon(path, size=256):
 
 
 def build_appimage(binary, sounds, dest):
+    if not shutil.which("desktop-file-validate"):
+        sys.exit("desktop-file-validate not found; install desktop-file-utils")
     cache = os.environ.get("WARROOM_TOOL_CACHE") or os.path.join(tempfile.gettempdir(), "warroom-appimage-tools")
     tool = fetch_pinned(APPIMAGETOOL_URL, APPIMAGETOOL_SHA256, cache)
     runtime = fetch_pinned(RUNTIME_URL, RUNTIME_SHA256, cache)

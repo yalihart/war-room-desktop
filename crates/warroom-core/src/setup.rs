@@ -124,6 +124,8 @@ pub fn build_home_city_rules(city_id: i64, city_name: &str, lang: Lang) -> Vec<P
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            playback_order: crate::rules::legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: false,
         },
         PriorityRule {
@@ -147,6 +149,8 @@ pub fn build_home_city_rules(city_id: i64, city_name: &str, lang: Lang) -> Vec<P
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            playback_order: crate::rules::legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: true,
         },
     ]

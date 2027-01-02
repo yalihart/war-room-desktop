@@ -49,18 +49,25 @@ PY
 
 ## 3. Release layout (one GitHub Release per version, tag `vX.Y.Z`, not a draft, not a pre-release)
 
-For every platform P in `windows-x64`, `windows-arm64`, `macos-universal`, `linux-x64`, `linux-arm64`:
+Since the release after v0.1.0 there is **one** manifest for every platform:
 
 | Asset | What |
 |---|---|
-| `<package>` | The **unstamped** client build: a bare `warroom.exe` (Windows), a `.zip` holding `War Room.app` (macOS, made with `ditto -c -k --keepParent`), or a `.tar.gz` holding `warroom` (Linux). Any file name. |
-| `manifest-P.json` | `{"version":"X.Y.Z","os":"windows|macos|linux","arch":"x64|arm64|universal","url":"https://github.com/yalihart/war-room-desktop/releases/download/vX.Y.Z/<package>","size":<bytes>,"sha256":"<64 hex>"}` |
-| `manifest-P.json.sig` | The ed25519 signature of the **exact bytes** of `manifest-P.json`: 64 raw bytes (or 128 hex characters). |
+| `warroom-windows-x64.exe` | The bare executable (not an installer). The updater copies it as is. |
+| `warroom-macos-universal.dmg` | `War Room.app` and an `Applications` symlink. The updater mounts it read-only (`hdiutil attach`), copies the `.app` out and detaches it. |
+| `warroom-linux-x64.AppImage` | `warroom` and `sounds/` in an AppImage. The updater stages the file as the executable. |
+| `manifest.json` | `{"version":"X.Y.Z","platforms":{"<os>-<arch>":{"os":"…","arch":"…","asset":"<package>","url":"https://github.com/yalihart/war-room-desktop/releases/download/vX.Y.Z/<package>","size":<bytes>,"sha256":"<64 hex>"}, …}}` |
+| `manifest.json.sig` | The ed25519 signature of the **exact bytes** of `manifest.json`: 64 raw bytes (or 128 hex characters). |
+
+**Legacy (v0.1.0) layout.** v0.1.0 clients look only for `manifest-<os>-<arch>.json` and `manifest-<os>-<arch>.json.sig`, whose body is
+`{"version","os","arch","url","size","sha256"}`, and they can install only the bare `.exe` (Windows), a `.zip` holding `War Room.app`
+(macOS) or a `.tar.gz` holding `warroom` (Linux). Newer clients read `manifest.json` when the release has it and fall back to the
+legacy manifest only when there is no `manifest.json` at all. The transition release publishes both (see section 4).
 
 Sign (OpenSSL 3, raw/"pure" ed25519, no pre-hash):
 
 ```sh
-openssl pkeyutl -sign -inkey war-room-update-key.pem -rawin -in manifest-windows-x64.json -out manifest-windows-x64.json.sig
+openssl pkeyutl -sign -inkey war-room-update-key.pem -rawin -in manifest.json -out manifest.json.sig
 ```
 
 `url` must be `https` and point at the package asset. `size` and `sha256` are of the package; they are inside the signed
@@ -97,15 +104,22 @@ run on pull requests, forks, or tag pushes. A manual run is a dry run that never
 4. To rehearse: Actions, "release", Run workflow (dry run on). It builds, signs and verifies, and keeps the assets as a run artifact.
    Publishing never happens from a manual run.
 
-| Asset (per release) | What |
+| Asset (steady state, 6) | What |
 |---|---|
-| `warroom-windows-x64.exe` | The updater package: the bare executable. |
-| `warroom-macos-universal.zip` | The updater package: `War Room.app` made with `ditto -c -k --keepParent`. |
-| `warroom-linux-x64.tar.gz` | The updater package: `warroom` and `sounds/`. |
-| `warroom-windows-x64-portable.zip` | First install on Windows: `warroom.exe` and `sounds/`. Not referenced by any manifest. |
-| `manifest-windows-x64.json`, `manifest-macos-universal.json`, `manifest-linux-x64.json` | Signed manifests (section 3). |
-| `manifest-*.json.sig` | 64 raw bytes each. |
+| `warroom-windows-x64.exe` | The Windows download and updater package: the bare executable. |
+| `warroom-macos-universal.dmg` | The macOS download and updater package: `War Room.app`. |
+| `warroom-linux-x64.AppImage` | The Linux download and updater package: `warroom` and `sounds/`. Needs FUSE 2 (`libfuse2`) to run, like any type 2 AppImage. |
+| `manifest.json` | The signed merged manifest (section 3). |
+| `manifest.json.sig` | 64 raw bytes. |
 | `SHA256SUMS.txt` | For people. |
+
+**Transition release (the first release after v0.1.0), 14 assets.** `WARROOM_LEGACY_TRANSITION: 'true'` in the workflow also publishes
+the three legacy `manifest-<platform>.json` files and their `.sig`, plus `warroom-macos-universal.zip` and `warroom-linux-x64.tar.gz`,
+which the legacy macOS and Linux manifests point at. The legacy Windows manifest points at `warroom-windows-x64.exe`, the same file as
+before. Without these, v0.1.0 clients would find no manifest for their platform and never update. After the transition release is
+published, set `WARROOM_LEGACY_TRANSITION` to `'false'` (steady state, 6 assets). TODO: remove the legacy paths after that.
+`tool/release/check_assets.py` fails the run if the asset set is not exactly the expected one. Clients that update through the
+transition release get the new updater, which reads `manifest.json`.
 
 **Secrets** (repository settings, Actions): `WARROOM_UPDATE_SIGNING_KEY_PEM` is required: the PKCS#8 PEM of the update key, whose public
 half must equal `UPDATE_PUBKEY`; the signing step refuses any other key and fails the run. Optional, each group skipped when absent:

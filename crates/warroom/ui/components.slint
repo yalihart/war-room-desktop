@@ -502,6 +502,8 @@ export component Select inherits Rectangle {
     in-out property <int> selected;
     in property <string> label;
     in property <string> placeholder;       // shown while nothing is selected (selected = -1)
+    /// Per option: true for a non-selectable group heading (spec 27.6). Empty means every option can be picked.
+    in property <[bool]> headings;
     callback picked(int);
     height: Tokens.control-h;
     border-radius: Tokens.r-s; border-width: 1px;
@@ -534,10 +536,13 @@ export component Select inherits Rectangle {
               VerticalLayout {
                 padding: Tokens.s1;
                 for o[i] in options: Rectangle {
-                    height: Tokens.control-h; border-radius: Tokens.r-s;
-                    background: i == selected ? Tokens.accent-soft : (ota.has-hover ? Tokens.hover : transparent);
-                    Text { x: Tokens.s3; width: parent.width - 2 * Tokens.s3; text: o; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; }
-                    ota := TouchArea { clicked => { root.selected = i; root.picked(i); } }
+                    border-radius: Tokens.r-s;
+                    property <bool> heading: i < root.headings.length && root.headings[i];
+                    height: heading ? 28px : Tokens.control-h;
+                    background: i == selected ? Tokens.accent-soft : (ota.has-hover && !heading ? Tokens.hover : transparent);
+                    if heading && i > 0: Rectangle { y: 0px; height: 1phx; background: Tokens.line; }
+                    Text { x: Tokens.s3; width: parent.width - 2 * Tokens.s3; text: o; font-family: Tokens.font; font-size: heading ? Tokens.t-small : Tokens.t-body; font-weight: heading ? 600 : 400; color: heading ? Tokens.text-3 : Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; }
+                    ota := TouchArea { enabled: !heading; clicked => { root.selected = i; root.picked(i); } }
                 }
               }
             }
@@ -959,6 +964,7 @@ export component AlertCard inherits Rectangle {
     in property <int> state: 0;                // 0 active · 1 early · 2 stay nearby · 3 event over
     in property <int> kind: 0;                 // ThreatGlyph kind
     in property <string> badge;                // "עכשיו פעילה" for Tokens.badge-hold after an upgrade
+    in property <string> early-note;           // "New early warning · 05:16" when an early warning arrived for a place of this live alert
     in property <string> left;                 // DEPRECATED: no big numeral; use shelter-line
     in property <bool> left-is-word;           // DEPRECATED
     in property <string> shelter-line;         // "זמן התגוננות 1:30" / "Time to shelter 1:30"; "" when it doesn't apply
@@ -1083,6 +1089,7 @@ export component AlertCard inherits Rectangle {
             if badge != "": StateBadge { text: badge; ink: Tokens.st-active; }
             Text { text: when-text; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-2; horizontal-alignment: Dir.start; horizontal-stretch: 1; }
         }
+        if early-note != "": Text { text: early-note; font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-2; horizontal-alignment: Dir.start; }
         // L2 what to do (14/600) + the shelter line joined to it (14/400)
         Rectangle { height: Tokens.s1; }
         Text { text: todo + (shelter-line != "" ? " · " + shelter-line : ""); font-family: Tokens.font; font-size: Tokens.t-body; font-weight: Tokens.w-semibold; color: state == 3 ? Tokens.st-clear : Tokens.text; wrap: word-wrap; horizontal-alignment: Dir.start; }

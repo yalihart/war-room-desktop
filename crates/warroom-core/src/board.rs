@@ -362,8 +362,40 @@ impl ActiveBoard {
         }
         // The place is the unit an all-clear names (it carries no threat): every threat at it ends.
         for city in &alert.cities {
+            let mut known = false;
             for (_, entry) in self.by_city.range_mut((city.id, 0, false)..=(city.id, u8::MAX, true)) {
+                known = true;
                 mark(entry, &mut report);
+            }
+            // Map and sidebar show the event over for every place an all-clear names, even when the board
+            // holds nothing for it: the alert expired, was missed while closed, or only an early warning came.
+            // Display only: sounds and pop-ups are decided elsewhere and stay rule-based.
+            if !known {
+                let mut entry = ActiveCity {
+                    city_id: city.id,
+                    he: city.he.clone(),
+                    en: city.en.clone(),
+                    area: city.area,
+                    lat: city.lat,
+                    lng: city.lng,
+                    countdown_s: city.countdown,
+                    threat: ThreatKind::AllClear,
+                    priority: AlertPriority::Low,
+                    class: AlertClass::Active,
+                    alert_id: alert.id.clone(),
+                    receipt_ms: at,
+                    remove_ms: at.saturating_add(CLEAR_HOLD_MS),
+                    is_drill: alert.is_drill,
+                    anchor_ms: at,
+                    vivid_end_ms: at,
+                    upgraded_at_ms: None,
+                    cleared_at_ms: None,
+                    matched: false,
+                    matched_by_area: false,
+                    matched_rule: String::new(),
+                };
+                mark(&mut entry, &mut report);
+                self.by_city.insert(slot_of(city.id, ThreatKind::AllClear, alert.is_drill), entry);
             }
         }
         report.unresolved = alert.city_names_he.len().saturating_sub(alert.cities.len());
@@ -737,5 +769,38 @@ mod tests {
         }
         assert_eq!(board.len(), 200);
         assert!(board.get(0).is_some() && board.get(199).is_some());
+    }
+
+    #[test]
+    fn an_all_clear_for_a_place_with_no_prior_alert_shows_event_over() {
+        // Nothing on the board: the alert expired, was missed, or never came.
+        let mut board = ActiveBoard::default();
+        let mut clear = alert(ThreatKind::AllClear, vec![city(7, 0)], 5_000, false);
+        clear.priority = AlertPriority::Low;
+        let report = board.apply_alert(&clear).unwrap();
+        assert_eq!(report.marked, 1);
+        let c = board.get(7).expect("the named place is on the board as event over");
+        assert_eq!(c.state(5_100), CityState::EventOver);
+        assert_eq!(c.cleared_at_ms, Some(5_000));
+        // Same hold as any event over, then it leaves.
+        board.expire(5_000 + CLEAR_HOLD_MS - 1);
+        assert!(board.get(7).is_some());
+        board.expire(5_000 + CLEAR_HOLD_MS);
+        assert!(board.get(7).is_none());
+
+        // A red that expired after 11 minutes: the all-clear still shows green.
+        let mut board = ActiveBoard::default();
+        board.apply_alert(&alert(ThreatKind::RedAlert, vec![city(3, 30)], 1_000, false));
+        board.expire(1_000 + 11 * 60_000);
+        assert!(board.get(3).is_none());
+        board.apply_alert(&alert(ThreatKind::AllClear, vec![city(3, 0)], 1_000 + 12 * 60_000, false));
+        assert_eq!(board.get(3).unwrap().state(1_000 + 12 * 60_000), CityState::EventOver);
+
+        // A place that is still alerted is marked, not duplicated.
+        let mut board = ActiveBoard::default();
+        board.apply_alert(&alert(ThreatKind::RedAlert, vec![city(4, 30)], 1_000, false));
+        board.apply_alert(&alert(ThreatKind::AllClear, vec![city(4, 0)], 2_000, false));
+        assert_eq!(board.cities().filter(|c| c.city_id == 4).count(), 1);
+        assert_eq!(board.get(4).unwrap().threat, ThreatKind::RedAlert);
     }
 }

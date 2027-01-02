@@ -1,7 +1,7 @@
 // The Rules tab: the rule list (drag, keyboard and menu reorder) and the editor's small parts.
 // The rule model is the existing PriorityRule; nothing here invents a field. Rust (rules_ctl.rs) owns the data.
 import { Tokens, Dir } from "tokens.slint";
-import { ThreatGlyph, FocusRing } from "components.slint";
+import { ThreatGlyph, FocusRing, Button } from "components.slint";
 
 export struct RuleRowData {
     id: string,
@@ -23,13 +23,16 @@ export struct RuleRowData {
 // A 44 px target around a 36 × 20 switch. Applies at once; never part of Save.
 export component RuleSwitch inherits Rectangle {
     in property <bool> on;
+    in property <bool> enabled: true;
     in property <string> label;
     callback toggled(bool);
     width: Tokens.rule-target; height: Tokens.rule-target;
+    opacity: root.enabled ? 1.0 : 0.55;
     accessible-role: AccessibleRole.switch;
     accessible-label: label;
     accessible-checked: on;
-    accessible-action-default => { root.toggled(!root.on); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.toggled(!root.on); } }
     Rectangle {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 36px; height: 20px;
         border-radius: 10px;
@@ -46,9 +49,9 @@ export component RuleSwitch inherits Rectangle {
     fs := FocusScope {
         property <bool> kb;
         focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
-        key-pressed(e) => { if (e.text == " " || e.text == "\n") { root.toggled(!root.on); return accept; } reject }
+        key-pressed(e) => { if (e.text == " " || e.text == "\n") { if (root.enabled) { root.toggled(!root.on); } return accept; } reject }
     }
-    TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { fs.focus(); root.toggled(!root.on); } }
+    TouchArea { enabled: root.enabled; mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default; clicked => { fs.focus(); root.toggled(!root.on); } }
     FocusRing { x: 0px; y: 0px; width: parent.width; height: parent.height; radius: 10px; show: fs.has-focus && fs.kb; }
 }
 
@@ -504,5 +507,76 @@ export component RulesList inherits Rectangle {
                 MenuItem { width: 72px; label: root.t-no; focused: root.menu-item == 1; clicked => { root.menu-item = 1; root.activate(1); } }
             }
         }
+    }
+}
+
+// One row of the playback order (spec 27.1): number, part name, sample, switch, Move up, Move down.
+export struct PlaybackRow {
+    part: int,          // 0 sound, 1 alert type, 2 place names
+    name: string,
+    sample: string,
+    on: bool,
+    locked: bool,       // the only part that is on: its switch cannot be turned off
+    a11y: string,       // "{part}, {n} of 3"
+    up-a11y: string,
+    down-a11y: string,
+}
+
+export component PlaybackList inherits Rectangle {
+    in property <[PlaybackRow]> rows;
+    in property <int> playing: -1;      // the part being previewed, -1 when none
+    callback toggle(int);
+    callback moved(int, int);
+    vertical-stretch: 0;
+    accessible-role: list;
+    in-out property <int> kb-row: -1;   // playback row holding keyboard focus, -1 when none
+    // Alt+Up / Alt+Down move the focused playback row (spec 27.1). Keys a child control does not use bubble here.
+    pfs := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.alt && root.kb-row >= 0 && (e.text == Key.UpArrow || e.text == Key.DownArrow)) {
+                if (e.text == Key.UpArrow && root.kb-row > 0) { root.moved(root.rows[root.kb-row].part, -1); root.kb-row = root.kb-row - 1; }
+                if (e.text == Key.DownArrow && root.kb-row < root.rows.length - 1) { root.moved(root.rows[root.kb-row].part, 1); root.kb-row = root.kb-row + 1; }
+                return accept;
+            }
+            reject
+        }
+    VerticalLayout {
+        spacing: 0px;
+        for row[i] in root.rows: rowfs := FocusScope {
+            height: 44px;
+            key-pressed(e) => {
+                if (e.modifiers.alt && (e.text == Key.UpArrow || e.text == Key.DownArrow)) {
+                    if (e.text == Key.UpArrow && i > 0) { root.moved(row.part, -1); }
+                    if (e.text == Key.DownArrow && i < root.rows.length - 1) { root.moved(row.part, 1); }
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+            width: 100%; height: 100%;
+            background: root.playing == row.part ? Tokens.accent-soft : transparent;
+            border-radius: 6px;
+            accessible-role: list-item;
+            HorizontalLayout {
+                padding-left: Tokens.s2; padding-right: Tokens.s1; spacing: 8px;
+                Text { width: 20px; text: i + 1; font-family: Tokens.mono; font-size: 13px; color: row.on ? Tokens.text-2 : Tokens.text-3; vertical-alignment: center; horizontal-alignment: center; }
+                Text { width: 112px; text: row.name; font-family: Tokens.font; font-size: 14px; font-weight: 500; color: row.on ? Tokens.text : Tokens.text-3; vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide; }
+                Text { horizontal-stretch: 1; text: row.sample; font-family: Tokens.font; font-size: 13px; color: row.on ? Tokens.text-2 : Tokens.text-3; vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide; }
+                RuleSwitch { on: row.on; enabled: !row.locked; label: row.a11y; toggled(v) => { root.toggle(row.part); } }
+                Rectangle {
+                    width: Tokens.rule-target;
+                    Button { width: 100%; kind: 0; label: ""; enabled: i > 0; accessible-label: row.up-a11y; clicked => { root.moved(row.part, -1); } }
+                    Path { width: 16px; height: 16px; stroke: i > 0 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 10 L 8 6 L 12 10"; }
+                }
+                Rectangle {
+                    width: Tokens.rule-target;
+                    Button { width: 100%; kind: 0; label: ""; enabled: i < root.rows.length - 1; accessible-label: row.down-a11y; clicked => { root.moved(row.part, 1); } }
+                    Path { width: 16px; height: 16px; stroke: i < root.rows.length - 1 ? Tokens.text : Tokens.disabled; stroke-width: 1.6px; viewbox-width: 16; viewbox-height: 16; commands: "M 4 6 L 8 10 L 12 6"; }
+                }
+            }
+            if i < root.rows.length - 1: Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+            }
+        }
+    }
     }
 }

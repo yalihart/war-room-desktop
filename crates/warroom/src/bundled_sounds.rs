@@ -14,6 +14,14 @@ pub const CLIPS: &[(&str, &[u8])] = &[
     ("event_ended.mp3", include_bytes!("../../../assets/sounds/event_ended.mp3")),
     ("threat0.mp3", include_bytes!("../../../assets/sounds/threat0.mp3")),
     ("redalert.wav", include_bytes!("../../../assets/sounds/redalert.wav")),
+    ("threat1.mp3", include_bytes!("../../../assets/sounds/threat1.mp3")),
+    ("threat2.mp3", include_bytes!("../../../assets/sounds/threat2.mp3")),
+    ("threat3.mp3", include_bytes!("../../../assets/sounds/threat3.mp3")),
+    ("threat4.mp3", include_bytes!("../../../assets/sounds/threat4.mp3")),
+    ("threat5.mp3", include_bytes!("../../../assets/sounds/threat5.mp3")),
+    ("threat6.mp3", include_bytes!("../../../assets/sounds/threat6.mp3")),
+    ("threat7.mp3", include_bytes!("../../../assets/sounds/threat7.mp3")),
+    ("threat9.mp3", include_bytes!("../../../assets/sounds/threat9.mp3")),
 ];
 
 /// The built-in bytes of a sound id, if it is built in.
@@ -92,7 +100,7 @@ mod tests {
         fs::write(d.join("event_ended.mp3"), b"outdated").unwrap();
         fs::write(d.join("custom.mp3"), b"mine").unwrap();
         let h = heal(&d);
-        assert_eq!(h.written, vec!["early_warning.mp3", "event_ended.mp3", "redalert.wav"]);
+        assert_eq!(h.written, vec!["early_warning.mp3", "event_ended.mp3", "redalert.wav", "threat1.mp3", "threat2.mp3", "threat3.mp3", "threat4.mp3", "threat5.mp3", "threat6.mp3", "threat7.mp3", "threat9.mp3"]);
         assert!(h.failed.is_empty());
         assert_eq!(fs::read(d.join("early_warning.mp3")).unwrap(), bytes_for("early_warning").unwrap());
         assert_eq!(fs::read(d.join("event_ended.mp3")).unwrap(), bytes_for("event_ended").unwrap());

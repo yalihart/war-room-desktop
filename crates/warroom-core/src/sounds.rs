@@ -50,14 +50,14 @@ pub const CATALOG: &[SoundChoice] = &[
     SoundChoice { id: "hfcdrill", en: "Home Front drill", he: "תרגיל פיקוד העורף" },
     SoundChoice { id: "nearby", en: "Nearby", he: "בקרבת מקום" },
     SoundChoice { id: "threat0", en: "Alert (voice)", he: "אזעקה (קולי)" },
-    SoundChoice { id: "threat2", en: "Infiltration tone", he: "צליל חדירה" },
-    SoundChoice { id: "threat5", en: "Aircraft tone", he: "צליל כלי טיס" },
-    SoundChoice { id: "threat7", en: "Non-conventional tone", he: "צליל בלתי קונבנציונלי" },
-    SoundChoice { id: "threat1", en: "Alert tone 1", he: "צליל התרעה 1" },
-    SoundChoice { id: "threat3", en: "Alert tone 3", he: "צליל התרעה 3" },
-    SoundChoice { id: "threat4", en: "Alert tone 4", he: "צליל התרעה 4" },
-    SoundChoice { id: "threat6", en: "Alert tone 6", he: "צליל התרעה 6" },
-    SoundChoice { id: "threat9", en: "Alert tone 9", he: "צליל התרעה 9" },
+    SoundChoice { id: "threat2", en: "Terrorist infiltration (voice)", he: "חדירת מחבלים (קולי)" },
+    SoundChoice { id: "threat5", en: "Hostile aircraft intrusion (voice)", he: "חדירת כלי טיס עוין (קולי)" },
+    SoundChoice { id: "threat7", en: "Chemical, non-conventional (voice)", he: "אירוע כימי, בלתי קונבנציונלי (קולי)" },
+    SoundChoice { id: "threat1", en: "Hazardous materials (voice)", he: "חומרים מסוכנים (קולי)" },
+    SoundChoice { id: "threat3", en: "Earthquake (voice)", he: "רעידת אדמה (קולי)" },
+    SoundChoice { id: "threat4", en: "Tsunami (voice)", he: "צונאמי (קולי)" },
+    SoundChoice { id: "threat6", en: "Radiological event (voice)", he: "אירוע רדיולוגי (קולי)" },
+    SoundChoice { id: "threat9", en: "Home Front drill (voice)", he: "תרגיל פיקוד העורף (קולי)" },
 ];
 
 /// The event-over picker lists the voice next to the old all-clear tone.
@@ -140,5 +140,57 @@ mod tests {
         assert!(back.is_empty());
         let wrapped = cycle("threat9", 1, false);
         assert_eq!(wrapped, "redalert");
+    }
+}
+
+/// The spoken clip for an alert's type (spec 27), or None when no clip exists for it; the announcement is then
+/// skipped. A drill marked by the feed speaks the Home Front drill clip.
+pub fn alert_type_clip(threat: crate::model::ThreatKind, is_drill: bool) -> Option<&'static str> {
+    use crate::model::ThreatKind::*;
+    if is_drill && !matches!(threat, AllClear) {
+        return Some("threat9");
+    }
+    match threat {
+        RedAlert => Some("threat0"),
+        Hazmat => Some("threat1"),
+        TerrorInfiltration => Some("threat2"),
+        Earthquake => Some("threat3"),
+        Tsunami => Some("threat4"),
+        HostileAircraft => Some("threat5"),
+        NonConventional => Some("threat7"),
+        EarlyWarning => Some("early_warning"),
+        AllClear | Unknown => None,
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+    use crate::model::ThreatKind;
+
+    #[test]
+    fn every_threat_kind_maps_to_its_spoken_clip() {
+        let cases = [
+            (ThreatKind::RedAlert, Some("threat0")),
+            (ThreatKind::Hazmat, Some("threat1")),
+            (ThreatKind::TerrorInfiltration, Some("threat2")),
+            (ThreatKind::Earthquake, Some("threat3")),
+            (ThreatKind::Tsunami, Some("threat4")),
+            (ThreatKind::HostileAircraft, Some("threat5")),
+            (ThreatKind::NonConventional, Some("threat7")),
+            (ThreatKind::EarlyWarning, Some("early_warning")),
+            (ThreatKind::AllClear, None),
+            (ThreatKind::Unknown, None),
+        ];
+        for (kind, want) in cases {
+            assert_eq!(alert_type_clip(kind, false), want, "{kind:?}");
+        }
+        assert_eq!(alert_type_clip(ThreatKind::RedAlert, true), Some("threat9"));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds");
+        for kind in [ThreatKind::RedAlert, ThreatKind::Hazmat, ThreatKind::TerrorInfiltration, ThreatKind::Earthquake, ThreatKind::Tsunami, ThreatKind::HostileAircraft, ThreatKind::NonConventional, ThreatKind::EarlyWarning] {
+            let id = alert_type_clip(kind, false).unwrap();
+            assert!(dir.join(format!("{id}.mp3")).is_file(), "{id} exists");
+        }
+        assert!(dir.join("threat9.mp3").is_file());
     }
 }

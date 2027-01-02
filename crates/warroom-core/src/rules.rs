@@ -36,6 +36,14 @@ pub struct AlertDecision {
     /// Set when a rule requested the event-over voice. Holds the generic sound to use instead
     /// for a simulator or test alert, or `SOUND_SILENT` when that generic sound is off.
     pub event_over_fallback: Option<String>,
+    /// The winning rule's playback order (spec 27).
+    pub playback_order: Vec<Part>,
+    /// The winning rule speaks the alert type.
+    pub announce_alert_type: bool,
+    /// The alert's threat, for the alert-type clip.
+    pub threat: ThreatKind,
+    /// The feed marked the alert as a drill.
+    pub is_drill: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +131,90 @@ pub struct PriorityRule {
     pub announce_cities: bool,
     /// Play the event-over sound when an all-clear covers this rule's places.
     pub event_over_sound: bool,
+    /// The order of the three playback parts (spec 27). Missing in older files: Sound, Alert type, Place names.
+    #[serde(default = "legacy_playback_order")]
+    pub playback_order: Vec<Part>,
+    /// Speak the alert type ("אזעקה", ...). Off for rules saved before this field existed.
+    #[serde(default)]
+    pub announce_alert_type: bool,
+}
+
+/// One part of a rule's playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Part {
+    Sound,
+    AlertType,
+    Places,
+}
+
+impl Part {
+    pub const ALL: [Part; 3] = [Part::Sound, Part::AlertType, Part::Places];
+}
+
+pub fn legacy_playback_order() -> Vec<Part> {
+    vec![Part::Sound, Part::AlertType, Part::Places]
+}
+
+/// Keep the first occurrence of each part and append the missing ones in the default order.
+pub fn normalize_playback_order(order: &[Part]) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::with_capacity(3);
+    for p in order {
+        if !out.contains(p) {
+            out.push(*p);
+        }
+    }
+    for p in Part::ALL {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The saved `playbackOrder`, read leniently: missing, malformed or with an unknown part gives the legacy order.
+fn playback_order_from_value(value: &Value) -> Vec<Part> {
+    let Some(v) = value.get("playbackOrder") else { return legacy_playback_order() };
+    let Some(items) = v.as_array() else { return legacy_playback_order() };
+    let mut out = Vec::new();
+    for item in items {
+        match item.as_str() {
+            Some("sound") => out.push(Part::Sound),
+            Some("alertType") => out.push(Part::AlertType),
+            Some("places") => out.push(Part::Places),
+            _ => return legacy_playback_order(),
+        }
+    }
+    normalize_playback_order(&out)
+}
+
+impl PriorityRule {
+    /// Whether a part is switched on.
+    pub fn part_on(&self, part: Part) -> bool {
+        match part {
+            Part::Sound => self.play_sound,
+            Part::AlertType => self.announce_alert_type,
+            Part::Places => self.announce_cities,
+        }
+    }
+
+    pub fn set_part(&mut self, part: Part, on: bool) {
+        match part {
+            Part::Sound => self.play_sound = on,
+            Part::AlertType => self.announce_alert_type = on,
+            Part::Places => self.announce_cities = on,
+        }
+    }
+
+    /// The parts that are on, in playback order.
+    pub fn enabled_parts(&self) -> Vec<Part> {
+        normalize_playback_order(&self.playback_order).into_iter().filter(|p| self.part_on(*p)).collect()
+    }
+
+    /// True when the rule plays through the path older versions used: legacy order, alert type off.
+    pub fn legacy_playback(&self) -> bool {
+        !self.announce_alert_type && normalize_playback_order(&self.playback_order) == legacy_playback_order()
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -309,6 +401,8 @@ struct RuleDto {
     announce_cities: bool,
     /// `None` when an older file has no such field; the default then depends on the rule.
     event_over_sound: Option<bool>,
+    #[serde(default)]
+    announce_alert_type: bool,
 }
 
 impl Default for RuleDto {
@@ -334,6 +428,7 @@ impl Default for RuleDto {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            announce_alert_type: false,
             event_over_sound: None,
         }
     }
@@ -408,6 +503,8 @@ impl PriorityRule {
             repeat_until_ack: dto.repeat_until_ack,
             volume: dto.volume.clamp(0.0, 1.0),
             announce_cities: dto.announce_cities,
+            playback_order: playback_order_from_value(value),
+            announce_alert_type: dto.announce_alert_type,
             event_over_sound,
         })
     }
@@ -475,6 +572,8 @@ fn starter_rules() -> Vec<PriorityRule> {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: true,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: true,
         },
         PriorityRule {
@@ -498,6 +597,8 @@ fn starter_rules() -> Vec<PriorityRule> {
             repeat_until_ack: false,
             volume: 0.75,
             announce_cities: false,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: false,
         },
         PriorityRule {
@@ -521,6 +622,8 @@ fn starter_rules() -> Vec<PriorityRule> {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: false,
         },
     ]
@@ -633,11 +736,15 @@ impl<'a> RuleEngine<'a> {
                 volume: self.settings.all_clear_volume * self.settings.master_volume,
                 muted: silent,
                 announce_cities: false,
+                playback_order: legacy_playback_order(),
+                announce_alert_type: false,
                 announce_city_ids: None,
                 matched_rule_id: None,
                 sequence: Vec::new(),
                 repeat_until_ack: false,
                 event_over_fallback: voice.then_some(generic_sound),
+                threat: alert.threat,
+                is_drill: alert.is_drill,
             };
         }
 
@@ -691,12 +798,16 @@ impl<'a> RuleEngine<'a> {
             },
             muted: self.settings.globally_muted,
             announce_cities: d.announce_cities,
+            playback_order: d.playback_order,
+            announce_alert_type: d.announce_alert_type,
             announce_city_ids: d.announce_city_ids,
             matched_rule_id: d.matched_rule_id,
             // a rule that was too quiet for this threat gets the alert sound once; a loud rule keeps its sequence
             sequence: if needs_loud { Vec::new() } else { d.sequence },
             repeat_until_ack: d.repeat_until_ack,
             event_over_fallback: d.event_over_fallback,
+            threat: alert.threat,
+            is_drill: alert.is_drill,
         }
     }
 
@@ -730,6 +841,8 @@ impl<'a> RuleEngine<'a> {
                 }) * self.settings.master_volume,
                 muted: self.settings.globally_muted,
                 announce_cities: announce && !self.settings.globally_muted,
+                playback_order: normalize_playback_order(&best.playback_order),
+                announce_alert_type: best.announce_alert_type,
                 announce_city_ids: announce_ids,
                 matched_rule_id: Some(best.id.clone()),
                 sequence: if best.has_sequence() {
@@ -746,6 +859,8 @@ impl<'a> RuleEngine<'a> {
                 },
                 repeat_until_ack: best.repeat_until_ack && best.play_sound && !self.settings.globally_muted,
                 event_over_fallback: None,
+                threat: alert.threat,
+                is_drill: alert.is_drill,
             };
         }
 
@@ -760,11 +875,15 @@ impl<'a> RuleEngine<'a> {
             volume: self.settings.baseline_volume * self.settings.master_volume,
             muted: self.settings.globally_muted,
             announce_cities: false,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             announce_city_ids: None,
             matched_rule_id: None,
             sequence: Vec::new(),
             repeat_until_ack: false,
             event_over_fallback: None,
+            threat: alert.threat,
+            is_drill: alert.is_drill,
         }
     }
 }
@@ -835,6 +954,8 @@ mod tests {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: announce,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: true,
         }
     }
@@ -1331,6 +1452,8 @@ mod tests {
             repeat_until_ack: false,
             volume: 0.8,
             announce_cities: false,
+            playback_order: legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: true,
         };
         let value = rule.to_value();
@@ -1477,5 +1600,43 @@ mod tests {
         assert_eq!(migrate_seed_default_sounds(&mut rules), 0);
         assert_eq!(rules.iter().find(|r| r.id == "seed-control-active").unwrap().sound_asset.as_deref(), Some("bell"));
         assert_eq!(rules.iter().find(|r| r.id == "seed-control-preemptive").unwrap().sound_asset, None);
+    }
+
+    #[test]
+    fn playback_order_migrates_existing_rules_and_normalises_bad_orders() {
+        let base = seed_rules().remove(0);
+        let mut v = base.to_value();
+        let o = v.as_object_mut().unwrap();
+        o.remove("playbackOrder");
+        o.remove("announceAlertType");
+        o.insert("announceCities".into(), serde_json::json!(true));
+        let r = PriorityRule::from_value(&v).unwrap();
+        assert_eq!(r.playback_order, legacy_playback_order(), "missing order: legacy order");
+        assert!(!r.announce_alert_type, "existing rules keep the alert type off");
+        assert!(r.announce_cities && r.play_sound, "existing flags unchanged");
+        assert!(r.legacy_playback());
+
+        // Duplicates dropped, missing parts appended in the default order.
+        let mut v2 = v.clone();
+        v2.as_object_mut().unwrap().insert("playbackOrder".into(), serde_json::json!(["places", "places"]));
+        let r = PriorityRule::from_value(&v2).unwrap();
+        assert_eq!(r.playback_order, vec![Part::Places, Part::Sound, Part::AlertType]);
+
+        // Unknown or malformed: legacy order, rule kept.
+        for bad in [serde_json::json!(["sound", "music"]), serde_json::json!("places"), serde_json::json!([1])] {
+            let mut v3 = v.clone();
+            v3.as_object_mut().unwrap().insert("playbackOrder".into(), bad);
+            let r = PriorityRule::from_value(&v3).expect("rule kept");
+            assert_eq!(r.playback_order, legacy_playback_order());
+        }
+
+        // Round trip keeps order and flag.
+        let mut r = base.clone();
+        r.playback_order = vec![Part::AlertType, Part::Places, Part::Sound];
+        r.announce_alert_type = true;
+        let back = PriorityRule::from_value(&r.to_value()).unwrap();
+        assert_eq!(back.playback_order, r.playback_order);
+        assert!(back.announce_alert_type);
+        assert_eq!(back.enabled_parts(), vec![Part::AlertType, Part::Places, Part::Sound].into_iter().filter(|p| back.part_on(*p)).collect::<Vec<_>>());
     }
 }

@@ -44,7 +44,7 @@ pub use parse::{parse_frame, AlertDraft, FrameKind, FrameOutcome};
 pub use pipeline::{IngestOutcome, Pipeline};
 pub use polygons::PolygonSet;
 pub use reconnect::Reconnect;
-pub use rules::{ensure_nationwide_first, load_rules, migrate_rule_cities, migrate_seed_default_sounds, seed_rules, AlertDecision, NATIONWIDE_RULE_ID, EngineSettings, PriorityRule, RuleEngine, SoundPlay, SoundStep, MAX_PAUSE_S, MAX_REPEAT, MAX_SOUND_STEPS, REPEAT_CAP_S, REPEAT_GAP_S};
+pub use rules::{legacy_playback_order, normalize_playback_order, Part, ensure_nationwide_first, load_rules, migrate_rule_cities, migrate_seed_default_sounds, seed_rules, AlertDecision, NATIONWIDE_RULE_ID, EngineSettings, PriorityRule, RuleEngine, SoundPlay, SoundStep, MAX_PAUSE_S, MAX_REPEAT, MAX_SOUND_STEPS, REPEAT_CAP_S, REPEAT_GAP_S};
 pub use settings::AppSettings;
 pub use sound_gate::{SoundAdmit, SoundGate};
 pub use sounds::{cycle as cycle_sound, label as sound_label};

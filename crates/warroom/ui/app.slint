@@ -7,7 +7,7 @@ export { NewsWindow, NewsRow, WallWindow, MapMark, MapLegendItem }
 
 // A news source in Settings.
 export struct NewsSourceRow { id: string, name: string, on: bool }
-import { RulesList, RuleRowData, CheckRow, DisclosureHead } from "rules.slint";
+import { RulesList, RuleRowData, CheckRow, DisclosureHead, PlaybackList, PlaybackRow } from "rules.slint";
 import { Hit, Chip, AlertRow, SideItem, PlaceLine, CardName, Button, Toggle, TextField, Slider, SegmentedControl, Select, CitySearch, CityDropdown, AlertRowExpanded, AlertCard, MapResetButton, FocusRing, MapMarks, MapMark, MapLegendItem, MuteButton, ConnectionStatus, UpdateStatusRow, InlineNote, NavTabs, SectionTitle, SevMarker, ThreatGlyph } from "components.slint";
 
 export { Hit, Chip, AlertRow, SideItem, PlaceLine, CardName, Tokens, Os, Dir, WsRow, RuleRowData }
@@ -186,6 +186,21 @@ export global L {
     in-out property <string> rules-step_fewer: "";
     in-out property <string> rules-step_more: "";
     in-out property <string> rules-add_sound: "";
+    in-out property <string> rules-playback_title: "";
+    in-out property <string> rules-playback_details: "";
+    in-out property <string> rules-playback_preview: "";
+    in-out property <string> rules-playback_stop: "";
+    in-out property <string> rules-playback_preview_a11y: "";
+    in-out property <string> rules-playback_stop_a11y: "";
+    in-out property <string> mysounds_group: "";
+    in-out property <string> mysounds_desc: "";
+    in-out property <string> mysounds_empty: "";
+    in-out property <string> mysounds_play: "";
+    in-out property <string> mysounds_stop: "";
+    in-out property <string> mysounds_rename: "";
+    in-out property <string> mysounds_delete: "";
+    in-out property <string> mysounds_save: "";
+    in-out property <string> mysounds_cancel: "";
     in-out property <string> rules-down: "";
     in-out property <string> rules-drills: "";
     in-out property <string> rules-enabled: "";
@@ -358,6 +373,8 @@ export struct SimRow { id: int, label: string, sub: string, state: int }
 
 // One step of a rule's sound sequence in the editor: the sound (an index into rule-sound-options, 0 = the alert
 // sound), how many times it plays back to back, and the seconds of quiet after it.
+export struct MySoundRow { id: string, name: string, duration: string }
+
 export struct RuleSoundStep { sound-idx: int, repeat: int, pause: int }
 
 // ------------------------------------------------------------ local pieces
@@ -690,6 +707,7 @@ export component AppWindow inherits Window {
     in-out property <int> popup-state: 0;
     in-out property <int> popup-kind: 0;
     in-out property <string> popup-badge: "";
+    in-out property <string> popup-early-note: "";
     in-out property <string> popup-shelter-line: "";
     in-out property <string> popup-headline: "";
     in-out property <string> popup-when: "";
@@ -742,6 +760,18 @@ export component AppWindow inherits Window {
     in-out property <bool> rule-popup: true;
     in-out property <bool> rule-focus: true;
     in-out property <bool> rule-sound: true;
+    in-out property <[PlaybackRow]> rule-playback;          // the three playback parts in the draft's order
+    in-out property <[int]> rule-playback-order: [0, 1, 2];  // part ids in order
+    in-out property <bool> rule-alert-type: false;
+    in-out property <string> rule-playback-note: "";
+    in-out property <bool> rule-preview-playing: false;
+    in-out property <int> rule-preview-part: -1;
+    in-out property <string> rule-preview-now: "";
+    in-out property <bool> rule-preview-enabled: true;
+    in-out property <string> rule-preview-status: "";
+    callback playback-toggle(int);
+    callback playback-move(int, int);
+    callback preview-playback();
     in-out property <bool> rule-announce: false;
     in-out property <bool> rule-event-over-sound: false;
     in-out property <bool> rule-repeat-ack: false;
@@ -776,6 +806,19 @@ export component AppWindow inherits Window {
     in-out property <[string]> sound-options;
     in-out property <[string]> clear-sound-options;
     in-out property <[string]> rule-sound-options;
+    in-out property <[bool]> rule-sound-headings;
+    in-out property <[bool]> sound-headings;
+    in-out property <[bool]> clear-sound-headings;
+    in-out property <[MySoundRow]> my-sounds;
+    in-out property <string> my-rename-id: "";
+    in-out property <string> my-rename-text: "";
+    in-out property <string> my-delete-id: "";
+    in-out property <string> my-delete-text: "";
+    in-out property <string> my-playing-id: "";
+    in-out property <string> my-sounds-error: "";
+    callback my-sound-play(string);
+    callback my-sound-rename(string, string);
+    callback my-sound-delete(string, bool);
     in-out property <string> sound-status: "";
     in-out property <string> about-version: "";
     // Updates: the row in About, driven by updater_ui.rs.
@@ -1169,6 +1212,7 @@ export component AppWindow inherits Window {
                             state: root.popup-state;
                             kind: root.popup-kind;
                             badge: root.popup-badge;
+                            early-note: root.popup-early-note;
                             shelter-line: root.popup-shelter-line;
                             headline: root.popup-headline;
                             when-text: root.popup-when;
@@ -1413,8 +1457,25 @@ export component AppWindow inherits Window {
                                         Note { text: L.rules-floor; }
                                         Toggle { label: L.rules-popup; on <=> root.rule-popup; }
                                         Toggle { label: L.rules-focus; on <=> root.rule-focus; }
-                                        Toggle { label: L.rules-sound; on <=> root.rule-sound; }
+                                        // Playback order (spec 27.1): Sound, Alert type, Place names, each on or off, in any order.
+                                        HorizontalLayout {
+                                            spacing: Tokens.s3;
+                                            Text { text: L.rules-playback_title; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: 600; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; horizontal-stretch: 1; }
+                                            Button { kind: 1; label: root.rule-preview-playing ? L.rules-playback_stop : L.rules-playback_preview; enabled: root.rule-preview-enabled || root.rule-preview-playing; min-width: 128px; accessible-label: root.rule-preview-playing ? L.rules-playback_stop_a11y : L.rules-playback_preview_a11y; clicked => { root.preview-playback(); } }
+                                        }
+                                        PlaybackList {
+                                            rows: root.rule-playback;
+                                            playing: root.rule-preview-part;
+                                            toggle(p) => { root.playback-toggle(p); }
+                                            moved(p, d) => { root.playback-move(p, d); }
+                                        }
+                                        if root.rule-preview-playing && root.rule-preview-part >= 0: Note { text: root.rule-preview-now; }
+                                        if root.rule-playback-note != "": Note { text: root.rule-playback-note; }
+                                        if !root.rule-preview-playing && root.rule-preview-status != "": Note { text: root.rule-preview-status; }
                                         if root.rule-sound: VerticalLayout {
+                                            spacing: Tokens.s3;
+                                            Text { text: L.rules-playback_details; font-family: Tokens.font; font-size: Tokens.t-small; font-weight: 600; color: Tokens.text-2; horizontal-alignment: Dir.start; }
+                                            VerticalLayout {
                                             spacing: Tokens.s3;
                                             // the sound sequence: each step a sound, how many times it plays, and the wait after it
                                             for st[i] in root.rule-steps: VerticalLayout {
@@ -1425,6 +1486,7 @@ export component AppWindow inherits Window {
                                                     Select {
                                                         horizontal-stretch: 1;
                                                         options: root.rule-sound-options;
+                                                        headings: root.rule-sound-headings;
                                                         selected: st.sound-idx;
                                                         label: L.rules-sound;
                                                         picked(k) => { root.rule-step-sound(i, k); }
@@ -1457,12 +1519,12 @@ export component AppWindow inherits Window {
                                             HorizontalLayout {
                                                 spacing: Tokens.s3; alignment: start;
                                                 Button { kind: 0; label: L.rules-add_sound; enabled: root.rule-steps.length < 8; clicked => { root.rule-step-add(); } }
-                                                Button { label: L.rules-play; clicked => { root.preview-rule-sound(); } }
                                             }
-                                            Label { text: L.rules-volume; }
-                                            Slider { value <=> root.rule-volume; }
                                             Toggle { label: L.rules-repeat_ack; note: L.rules-repeat_ack_note; on <=> root.rule-repeat-ack; }
+                                            }
                                         }
+                                        Label { text: L.rules-volume; }
+                                        Slider { value <=> root.rule-volume; }
                                     }
                                     // 5. more options (collapsed)
                                     VerticalLayout {
@@ -1473,7 +1535,6 @@ export component AppWindow inherits Window {
                                             spacing: Tokens.s3;
                                             Toggle { label: L.rules-nationwide; on <=> root.rule-nationwide; enabled: !root.rule-locked; }
                                             Toggle { label: L.rules-drills; on <=> root.rule-drills; }
-                                            Toggle { label: L.rules-announce; on <=> root.rule-announce; }
                                             Toggle { label: L.rules-event_over_sound; on <=> root.rule-event-over-sound; }
                                         }
                                     }
@@ -1672,7 +1733,7 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
-                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-alert-idx; picked(i) => { root.set-alert-idx = i; root.set-sound(0, i); } }
+                                Select { horizontal-stretch: 1; options: root.sound-options; headings: root.sound-headings; selected: root.set-alert-idx; picked(i) => { root.set-alert-idx = i; root.set-sound(0, i); } }
                                 Button { label: L.settings-preview; clicked => { root.preview-sound(0); } }
                             }
                             Slider { value <=> root.set-alert-vol; changed(v) => { root.apply-settings(); } }
@@ -1681,7 +1742,7 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
-                                Select { horizontal-stretch: 1; options: root.sound-options; selected: root.set-base-idx; picked(i) => { root.set-base-idx = i; root.set-sound(1, i); } }
+                                Select { horizontal-stretch: 1; options: root.sound-options; headings: root.sound-headings; selected: root.set-base-idx; picked(i) => { root.set-base-idx = i; root.set-sound(1, i); } }
                                 Button { label: L.settings-preview; clicked => { root.preview-sound(1); } }
                             }
                             Slider { value <=> root.set-base-vol; changed(v) => { root.apply-settings(); } }
@@ -1689,7 +1750,7 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 alignment: stretch;
                                 flex-direction: Dir.row; flex-wrap: no-wrap; cross-axis-alignment: start; spacing: Tokens.s3;
-                                Select { horizontal-stretch: 1; options: root.clear-sound-options; selected: root.set-clear-idx; picked(i) => { root.set-clear-idx = i; root.set-sound(2, i); } }
+                                Select { horizontal-stretch: 1; options: root.clear-sound-options; headings: root.clear-sound-headings; selected: root.set-clear-idx; picked(i) => { root.set-clear-idx = i; root.set-sound(2, i); } }
                                 Button { label: L.settings-preview; clicked => { root.preview-sound(2); } }
                             }
                             Slider { value <=> root.set-clear-vol; changed(v) => { root.apply-settings(); } }
@@ -1697,6 +1758,44 @@ export component AppWindow inherits Window {
                             Label { text: L.settings-master; }
                             Slider { value <=> root.set-master-vol; changed(v) => { root.apply-settings(); } }
                             if root.sound-status != "": Note { text: root.sound-status; }
+                            Rectangle { height: 1phx; background: Tokens.line; }
+                            Text { text: L.mysounds_group; font-family: Tokens.font; font-size: Tokens.t-body; font-weight: 600; color: Tokens.text; horizontal-alignment: Dir.start; }
+                            Note { text: L.mysounds_desc; }
+                            if root.my-sounds.length == 0: Note { text: L.mysounds_empty; }
+                            VerticalLayout {
+                                spacing: 0px;
+                                for m[i] in root.my-sounds: VerticalLayout {
+                                    spacing: 0px;
+                                    Rectangle {
+                                        height: 64px;
+                                        HorizontalLayout {
+                                            spacing: Tokens.s2;
+                                            if root.my-rename-id != m.id: Text { horizontal-stretch: 1; text: m.name; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide; }
+                                            if root.my-rename-id == m.id: TextField { horizontal-stretch: 1; text <=> root.my-rename-text; }
+                                            Text { text: m.duration; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; }
+                                            if root.my-rename-id != m.id: Button { kind: 0; label: root.my-playing-id == m.id ? L.mysounds_stop : L.mysounds_play; clicked => { root.my-sound-play(m.id); } }
+                                            if root.my-rename-id != m.id: Button { kind: 0; label: L.mysounds_rename; clicked => { root.my-rename-id = m.id; root.my-rename-text = m.name; root.my-delete-id = ""; } }
+                                            if root.my-rename-id != m.id: Button { kind: 0; label: L.mysounds_delete; clicked => { root.my-sound-delete(m.id, false); } }
+                                            if root.my-rename-id == m.id: Button { kind: 1; label: L.mysounds_save; clicked => { root.my-sound-rename(m.id, root.my-rename-text); } }
+                                            if root.my-rename-id == m.id: Button { kind: 0; label: L.mysounds_cancel; clicked => { root.my-rename-id = ""; } }
+                                        }
+                                        Rectangle { y: parent.height - 1phx; height: 1phx; background: Tokens.line; }
+                                    }
+                                    if root.my-delete-id == m.id: Rectangle {
+                                        background: Tokens.surface;
+                                        VerticalLayout {
+                                            padding: Tokens.s3; spacing: Tokens.s2;
+                                            Text { text: root.my-delete-text; wrap: word-wrap; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; }
+                                            HorizontalLayout {
+                                                spacing: Tokens.s2; alignment: start;
+                                                Button { kind: 1; label: L.mysounds_delete; clicked => { root.my-sound-delete(m.id, true); } }
+                                                Button { kind: 0; label: L.mysounds_cancel; clicked => { root.my-delete-id = ""; } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.my-sounds-error != "": Note { text: root.my-sounds-error; }
                         }
                         Group {
                             title: L.settings-alerts;

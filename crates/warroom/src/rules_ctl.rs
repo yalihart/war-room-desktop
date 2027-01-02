@@ -161,6 +161,96 @@ impl RulesCtl {
         }
     }
 
+    // ---- playback order (spec 27.1) ----
+
+    /// Rebuild the three playback rows from the draft in the form.
+    pub fn sync_playback(&self, ui: &AppWindow) {
+        let Some((_, r)) = self.form_rule(ui) else { return };
+        let lang = self.lang();
+        let order = warroom_core::normalize_playback_order(&r.playback_order);
+        let on_count = order.iter().filter(|p| r.part_on(**p)).count();
+        let rows: Vec<crate::PlaybackRow> = order
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = tr(lang, part_key(*p));
+                let n = (i + 1).to_string();
+                crate::PlaybackRow {
+                    part: crate::part_index(*p),
+                    name: name.clone().into(),
+                    sample: self.sample(&r, *p, lang).into(),
+                    on: r.part_on(*p),
+                    locked: on_count == 1 && r.part_on(*p),
+                    a11y: tr(lang, "rules.playback.row_a11y").replace("{part}", &name).replace("{n}", &n).into(),
+                    up_a11y: tr(lang, "rules.playback.up_a11y").replace("{part}", &name).into(),
+                    down_a11y: tr(lang, "rules.playback.down_a11y").replace("{part}", &name).into(),
+                }
+            })
+            .collect();
+        let same = ui.get_rule_playback().row_count() == rows.len()
+            && rows.iter().enumerate().all(|(i, r)| ui.get_rule_playback().row_data(i).as_ref() == Some(r));
+        if !same {
+            ui.set_rule_playback(ModelRc::new(VecModel::from(rows)));
+        }
+        let note = if on_count == 0 {
+            tr(lang, "rules.playback.none")
+        } else if on_count == 1 {
+            tr(lang, "rules.playback.last")
+        } else {
+            tr(lang, "rules.playback.note")
+        };
+        if ui.get_rule_playback_note() != note.as_str() {
+            ui.set_rule_playback_note(note.into());
+        }
+    }
+
+    fn sample(&self, r: &PriorityRule, part: warroom_core::Part, lang: Lang) -> String {
+        match part {
+            warroom_core::Part::Sound => rules_ui::sound_sequence_text(r, &self.settings.borrow().alert_sound, lang),
+            warroom_core::Part::AlertType => {
+                let kind = r.threat_kinds.first().copied().unwrap_or(warroom_core::ThreatKind::RedAlert);
+                let clip = warroom_core::sounds::alert_type_clip(kind, false);
+                let phrase = clip.map(alert_phrase).unwrap_or("התרעה");
+                if lang == Lang::He { phrase.to_string() } else { format!("\u{2068}{phrase}\u{2069}") }
+            }
+            warroom_core::Part::Places => rules_ui::places_sample(r, &self.cities, lang),
+        }
+    }
+
+    /// Switch a part on or off in the draft. The last part that is on cannot be switched off.
+    pub fn playback_toggle(&self, part: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        crate::stop_rule_preview(&ui);
+        let Some((_, r)) = self.form_rule(&ui) else { return };
+        let p = crate::part_from_index(part);
+        let on = r.part_on(p);
+        let on_count = warroom_core::Part::ALL.iter().filter(|q| r.part_on(**q)).count();
+        if on && on_count <= 1 {
+            return;
+        }
+        match p {
+            warroom_core::Part::Sound => ui.set_rule_sound(!on),
+            warroom_core::Part::AlertType => ui.set_rule_alert_type(!on),
+            warroom_core::Part::Places => ui.set_rule_announce(!on),
+        }
+        self.sync_playback(&ui);
+    }
+
+    /// Move a part one place up (-1) or down (+1) in the draft. No wrap.
+    pub fn playback_move(&self, part: i32, delta: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        crate::stop_rule_preview(&ui);
+        let mut order = crate::playback_order_from_ui(&ui);
+        let Some(i) = order.iter().position(|p| crate::part_index(*p) == part) else { return };
+        let j = i as i32 + delta;
+        if j < 0 || j as usize >= order.len() {
+            return;
+        }
+        order.swap(i, j as usize);
+        ui.set_rule_playback_order(ModelRc::new(VecModel::from(order.iter().map(|p| crate::part_index(*p)).collect::<Vec<i32>>())));
+        self.sync_playback(&ui);
+    }
+
     // ---- the form: dirty and valid ----
 
     /// The selected rule as the form currently describes it.
@@ -183,6 +273,7 @@ impl RulesCtl {
     /// Dirty, can-save and the validation line, pushed to the UI. Called on a timer and after every action.
     pub fn sync_state(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.sync_playback(&ui);
         let (dirty, valid, need) = match self.form_rule(&ui) {
             Some((i, r)) => {
                 let dirty = !rules_ui::same(&r, &self.rules.borrow()[i]);
@@ -352,6 +443,14 @@ impl RulesCtl {
         let Some(ui) = self.ui.upgrade() else { return false };
         let Some((i, r)) = self.form_rule(&ui) else { return false };
         let w = rules_ui::Where::from_index(ui.get_place_mode());
+        // Spec 27.2: at least one playback part stays on, except an unchanged legacy rule that plays nothing.
+        if r.enabled_parts().is_empty() {
+            let saved = &self.rules.borrow()[i];
+            let unchanged_legacy = saved.enabled_parts().is_empty() && self.draft_id().as_deref() != Some(r.id.as_str());
+            if !unchanged_legacy {
+                return false;
+            }
+        }
         if rules_ui::validate(w, crate::parse_ids(&ui.get_rule_cities()).len(), crate::parse_ids(&ui.get_rule_areas()).len()).is_some() {
             return false;
         }
@@ -481,6 +580,39 @@ impl RulesCtl {
     }
 
     /// The rules as they are saved (without an unsaved new one): what Export writes.
+    /// All rules, including an unsaved draft.
+    pub fn all_rules(&self) -> Vec<PriorityRule> {
+        self.rules.borrow().clone()
+    }
+
+    /// A deleted My sound: every step that used it goes back to the default sound, in saved rules and the open draft.
+    pub fn forget_sound(&self, id: &str) {
+        {
+            let mut rules = self.rules.borrow_mut();
+            for r in rules.iter_mut() {
+                let mut steps = r.sound_steps();
+                let mut changed = false;
+                for st in steps.iter_mut() {
+                    if st.sound.as_deref() == Some(id) {
+                        st.sound = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    r.set_sound_steps(steps);
+                }
+            }
+        }
+        self.commit();
+        if let Some(ui) = self.ui.upgrade() {
+            let sel = self.selected.borrow().clone();
+            if !sel.is_empty() {
+                load_rule_into(&ui, &self.rules.borrow(), &sel, self.lang());
+            }
+        }
+        self.refresh(None);
+    }
+
     pub fn saved_rules(&self) -> Vec<PriorityRule> {
         rules_ui::persisted(&self.rules.borrow(), self.draft_id().as_deref())
     }
@@ -514,6 +646,10 @@ impl RulesCtl {
         let c = self.clone();
         ui.on_select_rule(move |id| c.select(id.as_str()));
         let c = self.clone();
+        ui.on_playback_toggle(move |p| c.playback_toggle(p));
+        let c = self.clone();
+        ui.on_playback_move(move |p, d| c.playback_move(p, d));
+        let c = self.clone();
         ui.on_new_rule(move || c.new_rule());
         let c = self.clone();
         ui.on_save_rule(move || {
@@ -540,5 +676,29 @@ impl RulesCtl {
         let c = self.clone();
         ui.on_rule_reorder(move |from, to| c.reorder(from.max(0) as usize, to.max(0) as usize));
         self.start();
+    }
+}
+
+pub fn part_key(p: warroom_core::Part) -> &'static str {
+    match p {
+        warroom_core::Part::Sound => "rules.playback.sound",
+        warroom_core::Part::AlertType => "rules.playback.type",
+        warroom_core::Part::Places => "rules.playback.places",
+    }
+}
+
+/// The Hebrew phrase a clip speaks, for the row sample.
+pub fn alert_phrase(clip: &str) -> &'static str {
+    match clip {
+        "threat0" => "אזעקה",
+        "threat1" => "אירוע חומרים מסוכנים",
+        "threat2" => "חדירת מחבלים",
+        "threat3" => "רעידת אדמה",
+        "threat4" => "צונאמי",
+        "threat5" => "חדירת כלי טיס עוין",
+        "threat7" => "אירוע כימי",
+        "threat9" => "תרגיל פיקוד העורף",
+        "early_warning" => "התרעה מקדימה",
+        _ => "התרעה",
     }
 }

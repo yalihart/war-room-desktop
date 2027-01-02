@@ -62,6 +62,12 @@ impl SoundGate {
         SoundAdmit::Play { generation }
     }
 
+    /// True when a sound of `priority` would be refused because a higher-priority sound holds the lock.
+    pub fn outranked(&mut self, priority: AlertPriority, now_ms: i64) -> bool {
+        self.tick(now_ms);
+        self.owner.as_ref().is_some_and(|o| priority < o.priority)
+    }
+
     /// Playback ended or the file was missing. Clears the lock only when
     /// `generation` is still the owner.
     pub fn release(&mut self, generation: u64) -> bool {

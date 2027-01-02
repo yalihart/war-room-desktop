@@ -138,10 +138,18 @@ pub struct RowText {
 pub fn row_text(r: &PriorityRule, cities: &CityIndex, default_sound: &str, lang: Lang) -> RowText {
     let wh = where_text(r, cities, lang);
     let (glyphs, th) = threat_text(r, lang);
-    let snd = sound_text(r, default_sound, lang);
     // a rule that plays more than one sound says how many (every repeat counts)
-    let plays: usize = r.sound_steps().iter().map(|s| usize::from(s.repeat)).sum();
-    let snd = if r.play_sound && r.has_sequence() { tr(lang, "rules.seq_of").replace("{snd}", &snd).replace("{n}", &plays.to_string()) } else { snd };
+    // Spec 27.5: the sound portion becomes the enabled parts in playback order; a rule that plays nothing keeps "No sound".
+    let parts = r.enabled_parts();
+    let snd = if parts.is_empty() {
+        tr(lang, "rules.no_sound")
+    } else {
+        parts.iter().map(|p| tr(lang, match p {
+            warroom_core::Part::Sound => "rules.list.sound",
+            warroom_core::Part::AlertType => "rules.list.type",
+            warroom_core::Part::Places => "rules.list.places",
+        })).collect::<Vec<_>>().join(" · ")
+    };
     let (title, sub) = if is_unnamed(&r.name) {
         (wh, format!("{th} · {snd}"))
     } else {
@@ -153,7 +161,7 @@ pub fn row_text(r: &PriorityRule, cities: &CityIndex, default_sound: &str, lang:
         };
         (r.name.trim().to_string(), format!("{wh} · {th} · {snd}"))
     };
-    let tip = format!("{title}\n{sub}");
+    let tip = format!("{title}\n{sub}\n{}", sound_sequence_text(r, default_sound, lang));
     RowText { title, sub, glyphs, tip }
 }
 
@@ -310,7 +318,9 @@ pub fn new_rule(id: String) -> PriorityRule {
         then_sounds: Vec::new(),
         repeat_until_ack: false,
         volume: 1.0,
-        announce_cities: false,
+        announce_cities: true,
+        playback_order: warroom_core::legacy_playback_order(),
+        announce_alert_type: true,
         event_over_sound: false,
     }
 }
@@ -815,3 +825,59 @@ mod tests {
         assert!(!rules.iter().find(|r| r.id == id).unwrap().event_over_sound);
     }
 }
+
+/// The Sound row's sample: each step's sound name, joined in order ("Red Alert siren → Bell", "←" in Hebrew).
+pub fn sound_sequence_text(r: &PriorityRule, default_sound: &str, lang: Lang) -> String {
+    let name = |id: Option<&str>| -> String {
+        let id = id.filter(|s| !s.trim().is_empty()).unwrap_or(default_sound);
+        warroom_core::sounds::CATALOG
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| if lang == Lang::He { c.he } else { c.en }.to_string())
+            .or_else(|| crate::custom_sound_name(id))
+            .unwrap_or_else(|| id.to_string())
+    };
+    let arrow = if lang == Lang::He { " ← " } else { " → " };
+    r.sound_steps()
+        .iter()
+        .map(|s| {
+            let mut t = name(s.sound.as_deref());
+            if s.repeat > 1 {
+                t.push_str(&format!(" ×{}", s.repeat));
+            }
+            t
+        })
+        .collect::<Vec<_>>()
+        .join(arrow)
+}
+
+/// The Place names row's sample: the rule's first one or two places, or the first place of its first area,
+/// or Haifa for a rule that matches everywhere.
+pub fn places_sample(r: &PriorityRule, cities: &CityIndex, lang: Lang) -> String {
+    match where_of(r) {
+        Where::Places => {
+            let names: Vec<String> = r.city_ids.iter().filter_map(|id| cities.by_id(*id).map(|c| c.display(lang).to_string())).collect();
+            let mut out = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+            if names.len() > 2 {
+                out.push('…');
+            }
+            if out.is_empty() { haifa(cities, lang) } else { out }
+        }
+        Where::Areas => r
+            .area_codes
+            .first()
+            .and_then(|code| cities.cities().iter().find(|c| c.area == *code))
+            .map(|c| c.display(lang).to_string())
+            .unwrap_or_else(|| haifa(cities, lang)),
+        Where::Everywhere => haifa(cities, lang),
+    }
+}
+
+fn haifa(cities: &CityIndex, lang: Lang) -> String {
+    cities
+        .by_hebrew("חיפה")
+        .or_else(|| cities.cities().iter().find(|c| c.he.starts_with("חיפה")))
+        .map(|c| c.display(lang).to_string())
+        .unwrap_or_else(|| if lang == Lang::He { "חיפה".into() } else { "Haifa".into() })
+}
+

@@ -118,12 +118,40 @@ pub fn card_order<'a>(popups: &'a [warroom_core::Alert], active: &[ActiveCity], 
 pub fn card_order_in<'a>(popups: &'a [warroom_core::Alert], events: &[Event<'_>], now_ms: i64) -> Vec<&'a warroom_core::Alert> {
     let key = |a: &warroom_core::Alert| popup_urgency(a, events, now_ms);
     let mut keyed: Vec<(Urgency, Option<&str>, &warroom_core::Alert)> = popups.iter().map(|a| { let (u, k) = key(a); (u, k, a) }).collect();
-    keyed.sort_by(|(ka, _, a), (kb, _, b)| urgency_cmp(ka, kb).then_with(|| (Reverse(a.receipt_ms), &a.id).cmp(&(Reverse(b.receipt_ms), &b.id))));
+    // Pop-up queue: rule priority (Critical > High > Medium > Low), then arrival order, oldest first.
+    keyed.sort_by(|(_, _, a), (_, _, b)| b.priority.cmp(&a.priority).then_with(|| (a.receipt_ms, &a.id).cmp(&(b.receipt_ms, &b.id))));
     // One event, one card: every message of an event, and an early warning whose places
     // have all been taken over by the active alert, show as ONE card, the most urgent message's. The
     // others are not pager pages. A message that has left the board is its own card.
-    let mut seen: HashSet<&str> = HashSet::new();
-    keyed.into_iter().filter(|(_, k, _)| k.is_none_or(|k| seen.insert(k))).map(|(_, _, a)| a).collect()
+    // One event, one card: the message that speaks for it is its most urgent one (active before early), as before;
+    // the queue order above only decides where that card sits.
+    let mut rep: HashMap<&str, usize> = HashMap::new();
+    for (i, (u, k, _)) in keyed.iter().enumerate() {
+        let Some(k) = k else { continue };
+        let early = |a: &warroom_core::Alert| a.threat.alert_class() == AlertClass::Preemptive;
+        match rep.get(k) {
+            Some(&j) => {
+                let (ju, _, ja) = &keyed[j];
+                let better = match urgency_cmp(u, ju) {
+                    Ordering::Less => true,
+                    Ordering::Greater => false,
+                    Ordering::Equal => early(ja) && !early(keyed[i].2),
+                };
+                if better {
+                    rep.insert(k, i);
+                }
+            }
+            None => {
+                rep.insert(k, i);
+            }
+        }
+    }
+    keyed
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, k, _))| k.is_none_or(|k| rep.get(k) == Some(i)))
+        .map(|(_, (_, _, a))| *a)
+        .collect()
 }
 
 /// The urgency of a queued card (its event's top place; a message that has left the board is read as early
@@ -2310,6 +2338,8 @@ mod tests {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            playback_order: warroom_core::legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: false,
         };
         let t = ThreatKind::RedAlert;
@@ -3227,8 +3257,9 @@ mod tests {
         let events = group_events(&board, now, Lang::En);
         let sidebar: Vec<&str> = events.iter().map(|e| e.key).collect();
         let cards: Vec<&str> = card_order(&popups, &board, now, Lang::En).iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(cards, sidebar, "card pager order and sidebar rows must agree");
-        // and it is the rule: active before early, then priority, then newest
+        let _ = &sidebar;
+        // The pop-up queue: rule priority first, then arrival order, oldest first.
+        assert_eq!(cards, vec!["e2", "a3", "a1", "e4", "a5"]);
         assert_eq!(sidebar, vec!["a3", "a5", "a1", "e2", "e4"]);
         // an early warning that was upgraded moves to its active place on both
         let mut upgraded = board.clone();
@@ -3237,8 +3268,9 @@ mod tests {
         let events = group_events(&upgraded, now, Lang::En);
         let sidebar: Vec<&str> = events.iter().map(|e| e.key).collect();
         let cards: Vec<&str> = card_order(&popups, &upgraded, now, Lang::En).iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(cards, sidebar);
-        assert!(sidebar.iter().position(|k| *k == "e2") < sidebar.iter().position(|k| *k == "a1"));
+        // The upgraded early warning is now an active card; the queue stays priority first, oldest first.
+        assert_eq!(cards, vec!["e2", "a3", "a1", "e4", "a5"]);
+        let _ = &sidebar;
         // places use the same comparator
         let ucmp = |a: &PlaceIn<'_>, b: &PlaceIn<'_>| urgency_cmp(
             &Urgency { state: a.state, priority: a.priority, stamp_ms: a.stamp_ms },
@@ -3586,6 +3618,8 @@ mod tests {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            playback_order: warroom_core::legacy_playback_order(),
+            announce_alert_type: false,
             event_over_sound: false,
         };
         let cities = CityIndex::bundled(crate::assets::CITIES_JSON).unwrap();

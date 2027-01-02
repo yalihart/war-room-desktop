@@ -20,6 +20,14 @@ mod vmap;
 mod net;
 mod places;
 mod rules_ctl;
+mod custom_sounds;
+mod pickers;
+
+thread_local! {
+    /// Bumped whenever a playback preview starts, stops or is interrupted, so stale timers do nothing.
+    static PREVIEW_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PREVIEW_AUDIO: std::cell::RefCell<Option<std::sync::mpsc::Sender<audio::AudioCmd>>> = const { std::cell::RefCell::new(None) };
+}
 mod rules_ui;
 mod runtime;
 mod safety;
@@ -223,6 +231,7 @@ fn run() -> Result<(), String> {
         ui.set_page(p);
     }
     show_sounds(&ui, &settings, settings.lang);
+    refresh_my_sounds(&ui, &data, settings.lang);
     show_about(&ui, settings.lang, &data, false);
     ui.set_boot_error(boot_error.clone().into());
     ui.set_block_detail(boot_error.into());
@@ -239,6 +248,108 @@ fn run() -> Result<(), String> {
     let source_order = runtime.as_ref().map(|(_, _, so)| so.clone());
     // The Rules tab: list, editor state, reorder, Save; the first rule is open at start.
     let rules_ctl = rules_ctl::RulesCtl::new(&ui, cmd.clone(), rules_ui.clone(), settings_ui.clone(), lang.clone(), cities_ui.clone(), data.clone());
+    PREVIEW_AUDIO.with(|a| *a.borrow_mut() = audio.clone());
+    audio::set_custom_data_dir(data.clone());
+    {
+        let data_my = data.clone();
+        let lang_my = lang.clone();
+        let settings_my = settings_ui.clone();
+        let rules_my = rules_ctl.clone();
+        let cmd_my = cmd.clone();
+        let audio_my = audio.clone();
+        let audio_del = audio.clone();
+        let settings_del = settings_my.clone();
+        let ui_my = ui.as_weak();
+        ui.on_my_sound_play(move |id| {
+            let Some(ui) = ui_my.upgrade() else { return };
+            if ui.get_my_playing_id() == id {
+                if let Some(tx) = &audio_my {
+                    let _ = tx.send(audio::AudioCmd::StopPreview);
+                }
+                ui.set_my_playing_id(slint::SharedString::default());
+                return;
+            }
+            if let (Some(tx), Some(path)) = (&audio_my, custom_sounds::path_for(&data_my, id.as_str())) {
+                let _ = path;
+                let steps = vec![warroom_core::SoundPlay { sound_id: id.to_string(), repeat: 1, pause_s: 0 }];
+                let _ = tx.send(audio::AudioCmd::Preview { steps, volume: settings_my.borrow().master_volume });
+                ui.set_my_playing_id(id.clone());
+                let weak = ui_my.clone();
+                let id2 = id.clone();
+                slint::Timer::single_shot(std::time::Duration::from_millis(custom_sounds::load(&data_my).iter().find(|s| s.id == id.as_str()).map(|s| s.duration_ms).unwrap_or(3000) + 200), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        if ui.get_my_playing_id() == id2 {
+                            ui.set_my_playing_id(slint::SharedString::default());
+                        }
+                    }
+                });
+            }
+        });
+        let data_my = data.clone();
+        let lang_my2 = lang.clone();
+        let settings_my2 = settings_ui.clone();
+        let ui_my = ui.as_weak();
+        ui.on_my_sound_rename(move |id, name| {
+            let Some(ui) = ui_my.upgrade() else { return };
+            let lang = *lang_my2.borrow();
+            if name.trim().is_empty() {
+                ui.set_my_sounds_error(tr(lang, "mysounds.err.name").into());
+                return;
+            }
+            match custom_sounds::rename(&data_my, id.as_str(), name.as_str()) {
+                Ok(_) => {
+                    ui.set_my_sounds_error(slint::SharedString::default());
+                    ui.set_my_rename_id(slint::SharedString::default());
+                    refresh_my_sounds(&ui, &data_my, lang);
+                    show_sounds(&ui, &settings_my2.borrow(), lang);
+                }
+                Err(()) => ui.set_my_sounds_error(tr(lang, "mysounds.err.rename").into()),
+            }
+        });
+        let data_my = data.clone();
+        let ui_my = ui.as_weak();
+        ui.on_my_sound_delete(move |id, confirmed| {
+            let Some(ui) = ui_my.upgrade() else { return };
+            let lang = *lang_my.borrow();
+            let id = id.to_string();
+            let rules = rules_my.all_rules();
+            let n = rules_using(&rules, &id);
+            let in_settings = settings_del.borrow();
+            let used_settings = settings_using(&in_settings, &id);
+            drop(in_settings);
+            if !confirmed && (n > 0 || used_settings) {
+                let name = custom_sounds::name_of(&data_my, &id).unwrap_or_default();
+                ui.set_my_delete_text(delete_confirm_text(lang, &name, n, used_settings).into());
+                ui.set_my_delete_id(id.clone().into());
+                ui.set_my_rename_id(slint::SharedString::default());
+                return;
+            }
+            if ui.get_my_playing_id() == id.as_str() {
+                if let Some(tx) = &audio_del {
+                    let _ = tx.send(audio::AudioCmd::StopPreview);
+                }
+                ui.set_my_playing_id(slint::SharedString::default());
+            }
+            // Save rules and settings without the sound first; only then remove the file.
+            rules_my.forget_sound(&id);
+            {
+                let mut s = settings_del.borrow_mut();
+                let mut rules_unused: Vec<PriorityRule> = Vec::new();
+                forget_custom_sound(&mut rules_unused, &mut s, &id);
+                save_settings(&data_my, &s);
+                if let Some(tx) = &cmd_my {
+                    let _ = tx.send(Cmd::Settings(s.engine()));
+                }
+            }
+            match custom_sounds::remove(&data_my, &id) {
+                Ok(()) => ui.set_my_sounds_error(slint::SharedString::default()),
+                Err(()) => ui.set_my_sounds_error(tr(lang, "mysounds.err.delete").into()),
+            }
+            ui.set_my_delete_id(slint::SharedString::default());
+            refresh_my_sounds(&ui, &data_my, lang);
+            show_sounds(&ui, &settings_del.borrow(), lang);
+        });
+    }
     rules_ctl.wire(&ui);
     rules_ctl.initial();
 
@@ -529,7 +640,8 @@ fn run() -> Result<(), String> {
                     if ids != *popup_ids_timer.borrow() {
                         let shown_before = popup_ids_timer.borrow().get(index).cloned();
                         quiet_swap = shown_before.is_some_and(|s| plan.drop.contains(&s));
-                        index = runtime::choose_popup_index_after_drop(&popup_ids_timer.borrow(), index, &ids, &plan.drop);
+                        let critical: Vec<String> = plan.order.iter().filter(|a| a.priority == warroom_core::AlertPriority::Critical).map(|a| a.id.clone()).collect();
+                        index = runtime::choose_popup_index_focus(&popup_ids_timer.borrow(), index, &ids, &plan.drop, &critical);
                         *popup_ids_timer.borrow_mut() = ids;
                         ui.set_popup_index(index as i32);
                         *ack_timer.borrow_mut() = 0;
@@ -574,7 +686,7 @@ fn run() -> Result<(), String> {
                                 .replace("{n}", &popup_ids_timer.borrow().len().to_string())
                                 .into(),
                         );
-                        let view = card_view(alert, &state, lang, now, &cities_timer, &events);
+                        let view = card_view(alert, &state, lang, now, &cities_timer, &events, &rules_timer.borrow());
                         ui.set_popup_kicker(tr(lang, view.threat.i18n_key()).into());
                         ui.set_popup_drill(alert.is_drill);
                         ui.set_popup_kind(sidebar::glyph_kind(view.threat));
@@ -599,6 +711,7 @@ fn run() -> Result<(), String> {
                         seen.card_state = view.state;
                         ui.set_popup_state(view.state);
                         ui.set_popup_badge(view.badge.into());
+                        ui.set_popup_early_note(early_warning_note(alert, &state, lang).into());
                         ui.set_popup_headline(view.headline.clone().into());
                         ui.set_popup_todo(view.todo.clone().into());
                         ui.set_popup_names(ModelRc::new(VecModel::from(
@@ -2550,11 +2663,27 @@ fn wire(
     let ui_sound = ui.as_weak();
     ui.on_set_sound(move |role, idx| {
         let Some(ui) = ui_sound.upgrade() else { return };
-        let idx = idx.max(0) as usize;
-        let id = if role == 2 {
-            warroom_core::sounds::clear_sound_choices().get(idx).map(|c| c.id.to_string())
-        } else {
-            warroom_core::sounds::CATALOG.get(idx).map(|c| c.id.to_string())
+        let entry = if role == 2 { pickers::clear_entry(idx) } else { pickers::settings_entry(idx) };
+        if entry == Some(pickers::Entry::Add) {
+            if let Some(sound) = add_sound_flow(&ui, &data_sound, AddTarget::Settings(role), *lang_sound.borrow(), &settings_sound) {
+                let mut s = settings_sound.borrow_mut();
+                match role {
+                    0 => s.alert_sound = sound.id.clone(),
+                    1 => s.baseline_sound = sound.id.clone(),
+                    _ => s.all_clear_sound = sound.id.clone(),
+                }
+                save_settings(&data_sound, &s);
+                if let Some(tx) = &cmd_sound {
+                    let _ = tx.send(Cmd::Settings(s.engine()));
+                }
+            }
+            show_sounds(&ui, &settings_sound.borrow(), *lang_sound.borrow());
+            refresh_my_sounds(&ui, &data_sound, *lang_sound.borrow());
+            return;
+        }
+        let id = match entry {
+            Some(pickers::Entry::Sound(id)) => Some(id),
+            _ => None,
         };
         let Some(id) = id else { return };
         let mut s = settings_sound.borrow_mut();
@@ -2618,6 +2747,71 @@ fn wire(
         ui.set_sound_status(play_preview(audio_rule.as_ref(), steps, volume).into());
         let _ = lang_rule_hear;
     });
+    {
+        let ui_pb = ui.as_weak();
+        let audio_pb = audio.clone();
+        let settings_pb = settings.clone();
+        let cities_pb = cities.clone();
+        let lang_pb = lang.clone();
+        ui.on_preview_playback(move || {
+            let Some(ui) = ui_pb.upgrade() else { return };
+            let lang = *lang_pb.borrow();
+            if ui.get_rule_preview_playing() {
+                if let Some(tx) = &audio_pb {
+                    let _ = tx.send(audio::AudioCmd::StopPreview);
+                }
+                PREVIEW_GEN.with(|g| g.set(g.get() + 1));
+                ui.set_rule_preview_playing(false);
+                ui.set_rule_preview_part(-1);
+                return;
+            }
+            if ui.get_muted() {
+                ui.set_rule_preview_status(warroom_core::tr(lang, "rules.playback.muted").into());
+                return;
+            }
+            let parts = preview_parts(&ui, &settings_pb.borrow(), &cities_pb);
+            if parts.is_empty() {
+                return;
+            }
+            let Some(tx) = &audio_pb else {
+                ui.set_rule_preview_status(warroom_core::tr(lang, "rules.playback.error").into());
+                return;
+            };
+            let volume = rules_ui::preview_request(&ui.get_rule_sound_id(), &settings_pb.borrow().alert_sound, parse_pct(ui.get_rule_volume()), settings_pb.borrow().master_volume).1;
+            let seq: Vec<audio::SeqPart> = parts.iter().map(|(_, p, _)| p.clone()).collect();
+            if tx.send(audio::AudioCmd::PreviewSequence { parts: seq, volume }).is_err() {
+                ui.set_rule_preview_status(warroom_core::tr(lang, "rules.playback.error").into());
+                return;
+            }
+            ui.set_rule_preview_status(slint::SharedString::default());
+            ui.set_rule_preview_playing(true);
+            let gen = PREVIEW_GEN.with(|g| { g.set(g.get() + 1); g.get() });
+            let mut at = std::time::Duration::ZERO;
+            let schedule = |delay: std::time::Duration, part: i32, done: bool, text: String| {
+                let weak = ui_pb.clone();
+                slint::Timer::single_shot(delay, move || {
+                    if PREVIEW_GEN.with(|g| g.get()) != gen {
+                        return;
+                    }
+                    let Some(ui) = weak.upgrade() else { return };
+                    if done {
+                        ui.set_rule_preview_playing(false);
+                        ui.set_rule_preview_part(-1);
+                    } else {
+                        ui.set_rule_preview_part(part);
+                        ui.set_rule_preview_now(text.into());
+                    }
+                });
+            };
+            for (part, _, d) in &parts {
+                let name = warroom_core::tr(lang, rules_ctl::part_key(*part));
+                let text = warroom_core::tr(lang, "rules.playback.now").replace("{part}", &name);
+                schedule(at, part_index(*part), false, text);
+                at += *d;
+            }
+            schedule(at, -1, true, String::new());
+        });
+    }
     // the sound sequence editor: each edit goes through rules_ui::edit_steps and the list is written back
     let step_edit = |ui: &AppWindow, edit: rules_ui::StepEdit| {
         let mut steps = steps_from_ui(ui);
@@ -2626,8 +2820,17 @@ fn wire(
         }
     };
     let ui_step = ui.as_weak();
+    let lang_step = lang.clone();
+    let settings_step = settings.clone();
     ui.on_rule_step_sound(move |i, k| {
         if let Some(ui) = ui_step.upgrade() {
+            if pickers::rule_entry(k) == Some(pickers::Entry::Add) {
+                add_sound_flow(&ui, &data_dir(), AddTarget::RuleStep(i.max(0) as usize), *lang_step.borrow(), &settings_step);
+                return;
+            }
+            if matches!(pickers::rule_entry(k), Some(pickers::Entry::Heading)) {
+                return;
+            }
             step_edit(&ui, rules_ui::StepEdit::Sound(i.max(0) as usize, sound_of_index(k)));
         }
     });
@@ -2822,6 +3025,8 @@ fn apply_form(ui: &AppWindow, rule: &mut PriorityRule) {
     rule.focus_window = ui.get_rule_focus();
     rule.play_sound = ui.get_rule_sound();
     rule.announce_cities = ui.get_rule_announce();
+    rule.announce_alert_type = ui.get_rule_alert_type();
+    rule.playback_order = playback_order_from_ui(ui);
     rule.event_over_sound = ui.get_rule_event_over_sound();
     rule.repeat_until_ack = ui.get_rule_repeat_ack();
     // the sound sequence; its first step is the rule's sound
@@ -2863,6 +3068,10 @@ fn load_rule_into(ui: &AppWindow, rules: &[PriorityRule], id: &str, _lang: Lang)
     ui.set_rule_focus(rule.focus_window);
     ui.set_rule_sound(rule.play_sound);
     ui.set_rule_announce(rule.announce_cities);
+    ui.set_rule_alert_type(rule.announce_alert_type);
+    ui.set_rule_playback_order(slint::ModelRc::new(slint::VecModel::from(
+        warroom_core::normalize_playback_order(&rule.playback_order).iter().map(|p| part_index(*p)).collect::<Vec<i32>>(),
+    )));
     ui.set_rule_event_over_sound(rule.event_over_sound);
     ui.set_rule_repeat_ack(rule.repeat_until_ack);
     let sound = rule.sound_asset.clone().unwrap_or_default();
@@ -3113,6 +3322,9 @@ fn play_preview(tx: Option<&std::sync::mpsc::Sender<audio::AudioCmd>>, steps: Ve
 
 /// The sound list index (0 = the alert sound, then the catalog) of a sound id, and back.
 fn index_of_sound(sound: Option<&str>) -> i32 {
+    if let Some(id) = sound.filter(|id| custom_sounds::is_custom(id)) {
+        return pickers::rule_index_of(id).unwrap_or(0);
+    }
     sound
         .and_then(|id| warroom_core::sounds::CATALOG.iter().position(|c| c.id == id))
         .map(|i| i as i32 + 1)
@@ -3123,7 +3335,11 @@ fn sound_of_index(idx: i32) -> Option<String> {
     if idx <= 0 {
         return None;
     }
-    warroom_core::sounds::CATALOG.get(idx as usize - 1).map(|c| c.id.to_string())
+    match pickers::rule_entry(idx) {
+        Some(pickers::Entry::Sound(id)) if custom_sounds::is_custom(&id) => Some(id),
+        Some(pickers::Entry::Add) | Some(pickers::Entry::Heading) => None,
+        _ => warroom_core::sounds::CATALOG.get(idx as usize - 1).map(|c| c.id.to_string()),
+    }
 }
 
 /// The rule editor's sound sequence, as steps.
@@ -3171,29 +3387,21 @@ fn sound_file(id: &str) -> Option<PathBuf> {
 }
 
 fn show_sounds(ui: &AppWindow, settings: &AppSettings, lang: Lang) {
-    let labels: Vec<SharedString> = warroom_core::sounds::CATALOG
-        .iter()
-        .map(|c| if lang == Lang::He { c.he } else { c.en }.into())
-        .collect();
-    let index_of = |id: &str| warroom_core::sounds::CATALOG.iter().position(|c| c.id == id).unwrap_or(0) as i32;
-    ui.set_sound_options(ModelRc::new(VecModel::from(labels.clone())));
-    let mut with_default = vec![SharedString::from(tr(lang, "rules.use_default_sound"))];
-    with_default.extend(labels);
-    ui.set_rule_sound_options(ModelRc::new(VecModel::from(with_default)));
-    ui.set_set_alert_idx(index_of(&settings.alert_sound));
-    ui.set_set_base_idx(index_of(&settings.baseline_sound));
-    let clear_choices = warroom_core::sounds::clear_sound_choices();
-    let clear_labels: Vec<SharedString> = clear_choices
-        .iter()
-        .map(|c| if lang == Lang::He { c.he } else { c.en }.into())
-        .collect();
-    ui.set_clear_sound_options(ModelRc::new(VecModel::from(clear_labels)));
-    ui.set_set_clear_idx(
-        clear_choices
-            .iter()
-            .position(|c| c.id == settings.all_clear_sound)
-            .unwrap_or(0) as i32,
-    );
+    pickers::set_data_dir(data_dir());
+    let strs = |v: Vec<String>| ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()));
+    let bools = |v: Vec<bool>| ModelRc::new(VecModel::from(v));
+    let (labels, heads) = pickers::settings_list(lang);
+    ui.set_sound_options(strs(labels));
+    ui.set_sound_headings(bools(heads));
+    let (rule, rule_heads) = pickers::rule_list(lang);
+    ui.set_rule_sound_options(strs(rule));
+    ui.set_rule_sound_headings(bools(rule_heads));
+    let (clear, clear_heads) = pickers::clear_list(lang);
+    ui.set_clear_sound_options(strs(clear));
+    ui.set_clear_sound_headings(bools(clear_heads));
+    ui.set_set_alert_idx(pickers::settings_index_of(&settings.alert_sound).unwrap_or(0));
+    ui.set_set_base_idx(pickers::settings_index_of(&settings.baseline_sound).unwrap_or(0));
+    ui.set_set_clear_idx(pickers::clear_index_of(&settings.all_clear_sound).unwrap_or(0));
 }
 
 fn pull_volumes(ui: &AppWindow, settings: &mut AppSettings) {
@@ -3937,6 +4145,44 @@ struct CardView {
     badge: String,
 }
 
+/// First and last alert time (anchor) over the card's places that the rule which triggered the pop-up matches.
+/// None when the rule is unknown or no place of the card matches it: the card then keeps the event's own span.
+/// A rule switched off after the alert still counts: it is the rule that opened the card.
+fn matched_when_span(
+    alert: &warroom_core::Alert,
+    live: &[&warroom_core::ActiveCity],
+    places: &[sidebar::PlaceIn<'_>],
+    rules: &[warroom_core::PriorityRule],
+) -> Option<(i64, i64)> {
+    let rule = rules.iter().find(|r| Some(r.id.as_str()) == alert.matched_rule_id.as_deref())?;
+    let limited = !rule.city_ids.is_empty() || !rule.area_codes.is_empty();
+    let place_ok = |id: i64, area: i64| !limited || alert.is_nationwide || rule.city_ids.contains(&id) || rule.area_codes.contains(&area);
+    let threat_ok = |threat: warroom_core::ThreatKind, drill: bool| {
+        !(drill && !rule.match_drills) && (rule.threat_kinds.is_empty() || rule.threat_kinds.contains(&threat))
+    };
+    let mut span: Option<(i64, i64)> = None;
+    let mut add = |ms: i64| {
+        span = Some(match span {
+            Some((lo, hi)) => (lo.min(ms), hi.max(ms)),
+            None => (ms, ms),
+        });
+    };
+    if !live.is_empty() && !alert.is_nationwide {
+        for c in live {
+            if place_ok(c.city_id, c.area) && threat_ok(c.threat, c.is_drill) {
+                add(c.anchor_ms);
+            }
+        }
+    } else if threat_ok(alert.threat, alert.is_drill) {
+        for p in places {
+            if place_ok(p.id, p.area) {
+                add(p.stamp_ms);
+            }
+        }
+    }
+    span
+}
+
 fn card_view(
     alert: &warroom_core::Alert,
     state: &runtime::ViewState,
@@ -3944,6 +4190,7 @@ fn card_view(
     now_ms: i64,
     cities: &warroom_core::CityIndex,
     all_events: &[sidebar::Event<'_>],
+    rules: &[warroom_core::PriorityRule],
 ) -> CardView {
     use std::borrow::Cow;
     use warroom_core::AlertClass;
@@ -3984,6 +4231,13 @@ fn card_view(
         }
     };
     let mut others = sidebar::card_others(&places, &names, lang, alert.is_nationwide);
+    // The "when" line: the first and last alert time over the places the rule that opened this card matched, not
+    // over every place of the event (an unrelated city of the same batch may have alerted later).
+    let when_span = matched_when_span(alert, &live, &places, rules);
+    if let (Some((lo, hi)), Some(top)) = (when_span, others.top.as_mut()) {
+        top.first_ms = lo;
+        top.last_ms = hi;
+    }
     let st = match others.top {
         Some(t) => t.state,
         None if early_alert => 1,
@@ -4131,4 +4385,366 @@ fn open_folder(path: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let program = "xdg-open";
     let _ = std::process::Command::new(program).arg(path).spawn();
+}
+
+#[cfg(test)]
+mod popup_when_tests {
+    use super::*;
+    use warroom_core::{ActiveCity, AlertClass, AlertPriority, ThreatKind};
+
+    fn city(id: i64, area: i64, anchor_ms: i64) -> ActiveCity {
+        ActiveCity {
+            city_id: id,
+            he: format!("עיר {id}"),
+            en: format!("City {id}"),
+            area,
+            lat: 0.0,
+            lng: 0.0,
+            countdown_s: 90,
+            threat: ThreatKind::RedAlert,
+            priority: AlertPriority::High,
+            class: AlertClass::Active,
+            alert_id: format!("a{id}"),
+            receipt_ms: anchor_ms,
+            remove_ms: anchor_ms + 10_000_000,
+            is_drill: false,
+            anchor_ms,
+            vivid_end_ms: anchor_ms + 90_000,
+            upgraded_at_ms: None,
+            cleared_at_ms: None,
+            matched: false,
+            matched_by_area: false,
+            matched_rule: String::new(),
+        }
+    }
+
+    fn alert(rule: &str) -> warroom_core::Alert {
+        warroom_core::Alert {
+            id: "a1".into(),
+            notification_id: None,
+            time_ms: 0,
+            receipt_ms: 0,
+            threat: ThreatKind::RedAlert,
+            feed_id: Some(0),
+            city_names_he: Vec::new(),
+            cities: Vec::new(),
+            is_drill: false,
+            is_nationwide: false,
+            system_text: None,
+            priority: AlertPriority::High,
+            matched_rule_id: Some(rule.into()),
+        }
+    }
+
+    #[test]
+    fn popup_time_uses_the_latest_matched_city_and_follows_newer_matched_alerts() {
+        let mut rule = warroom_core::seed_rules().remove(0);
+        rule.id = "home".into();
+        rule.city_ids = vec![1, 2];
+        rule.area_codes = Vec::new();
+        rule.threat_kinds = Vec::new();
+        rule.match_drills = false;
+        rule.enabled = true;
+        let rules = vec![rule];
+        let a = alert("home");
+        let m = 60_000;
+        let b = 1_700_000_000_000;
+        // City 1 (matched) alerted at 0; city 9 (not matched, same event group) alerted 4 min later.
+        let mut live = vec![city(1, 10, b), city(9, 20, b + 4 * m)];
+        let refs: Vec<&ActiveCity> = live.iter().collect();
+        assert_eq!(matched_when_span(&a, &refs, &[], &rules), Some((b, b)));
+        // A second matched city alerts at 2 min: the latest matched time is 2 min, still not the unmatched 4 min.
+        live.push(city(2, 10, b + 2 * m));
+        let refs: Vec<&ActiveCity> = live.iter().collect();
+        assert_eq!(matched_when_span(&a, &refs, &[], &rules), Some((b, b + 2 * m)));
+        // A newer matching alert for city 1 at 6 min moves the time forward.
+        live[0].anchor_ms = b + 6 * m;
+        let refs: Vec<&ActiveCity> = live.iter().collect();
+        assert_eq!(matched_when_span(&a, &refs, &[], &rules), Some((b + 2 * m, b + 6 * m)));
+        // The relative age counts from that latest matched time.
+        let now = b + 6 * m + 30_000;
+        let (text, _) = sidebar::card_when(Lang::En, b + 2 * m, b + 6 * m, now);
+        assert!(text.contains("just now"), "{text}");
+        let (old, _) = sidebar::card_when(Lang::En, b, b, b + 5 * m);
+        assert!(old.contains("5 min ago"), "{old}");
+        // Unknown rule: no span, the card keeps the event's own.
+        assert_eq!(matched_when_span(&alert("gone"), &refs, &[], &rules), None);
+    }
+}
+
+/// Playback part ids used by the editor: 0 sound, 1 alert type, 2 place names.
+pub fn part_index(p: warroom_core::Part) -> i32 {
+    match p {
+        warroom_core::Part::Sound => 0,
+        warroom_core::Part::AlertType => 1,
+        warroom_core::Part::Places => 2,
+    }
+}
+
+pub fn part_from_index(i: i32) -> warroom_core::Part {
+    match i {
+        1 => warroom_core::Part::AlertType,
+        2 => warroom_core::Part::Places,
+        _ => warroom_core::Part::Sound,
+    }
+}
+
+pub fn playback_order_from_ui(ui: &AppWindow) -> Vec<warroom_core::Part> {
+    use slint::Model;
+    let raw: Vec<warroom_core::Part> = ui.get_rule_playback_order().iter().map(part_from_index).collect();
+    warroom_core::normalize_playback_order(&raw)
+}
+
+pub fn custom_sound_name(_id: &str) -> Option<String> { None }
+
+/// Duration of an audio file, or None when it cannot be decoded.
+fn clip_duration(path: &std::path::Path) -> Option<std::time::Duration> {
+    use rodio::Source;
+    let f = std::fs::File::open(path).ok()?;
+    rodio::Decoder::try_from(f).ok()?.total_duration()
+}
+
+fn sounds_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    find_dir(&sound_candidates(exe.parent()?))
+}
+
+/// The playback parts of the rule draft in the editor, with how long each part lasts (spec 27.4).
+/// Same order and the same 350 ms pause between the alert type and the place names as a live alert.
+fn preview_parts(ui: &AppWindow, settings: &warroom_core::AppSettings, cities: &warroom_core::CityIndex) -> Vec<(warroom_core::Part, audio::SeqPart, std::time::Duration)> {
+    use audio::{SeqPart, Spoken};
+    let mut rule = rules_ui::new_rule(String::new());
+    apply_form(ui, &mut rule);
+    let dir = sounds_dir();
+    let alert_sound = settings.alert_sound.clone();
+    let mut out = Vec::new();
+    let order = playback_order_from_ui(ui);
+    let mut prev_type = false;
+    for part in order {
+        match part {
+            warroom_core::Part::Sound if rule.play_sound => {
+                let steps: Vec<warroom_core::SoundPlay> = steps_from_ui(ui)
+                    .into_iter()
+                    .map(|st| warroom_core::SoundPlay { sound_id: st.sound.unwrap_or_else(|| alert_sound.clone()), repeat: st.repeat, pause_s: st.pause_s })
+                    .collect();
+                let mut d = std::time::Duration::ZERO;
+                for st in &steps {
+                    let len = sound_file(&st.sound_id).and_then(|p| clip_duration(&p)).unwrap_or(std::time::Duration::from_secs(2));
+                    d += len * u32::from(st.repeat.max(1)) + std::time::Duration::from_secs(u64::from(st.pause_s));
+                }
+                out.push((part, SeqPart::Sound(steps), d));
+                prev_type = false;
+            }
+            warroom_core::Part::AlertType if rule.announce_alert_type => {
+                let kind = rule.threat_kinds.first().copied().unwrap_or(warroom_core::ThreatKind::RedAlert);
+                if let Some(clip) = warroom_core::sounds::alert_type_clip(kind, false) {
+                    let d = dir.as_ref().and_then(|d| audio::builtin_clip_path(d, clip)).and_then(|p| clip_duration(&p)).unwrap_or(std::time::Duration::from_secs(1));
+                    out.push((part, SeqPart::Clips(vec![Spoken::Builtin(clip.to_string())]), d));
+                    prev_type = true;
+                }
+            }
+            warroom_core::Part::Places if rule.announce_cities => {
+                if let Some(dir) = dir.as_ref() {
+                    if let Some(id) = preview_place(&rule, cities, dir) {
+                        let files = audio::city_clips(dir, &[id]);
+                        let d: std::time::Duration = files.iter().filter_map(|p| clip_duration(p)).sum();
+                        if prev_type {
+                            out.push((part, SeqPart::Gap(audio::TYPE_TO_PLACES_GAP), audio::TYPE_TO_PLACES_GAP));
+                        }
+                        out.push((part, SeqPart::Clips(files.into_iter().map(Spoken::File).collect()), d));
+                    }
+                }
+                prev_type = false;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The sample place for Preview: the displayed sample place when it has a recording, else the first recorded place
+/// of the rule, else Haifa, else any recorded place.
+fn preview_place(rule: &warroom_core::PriorityRule, cities: &warroom_core::CityIndex, dir: &std::path::Path) -> Option<i64> {
+    let has = |id: i64| dir.join("cities").join(format!("{id}.mp3")).is_file();
+    let mut candidates: Vec<i64> = rule.city_ids.clone();
+    for area in &rule.area_codes {
+        if let Some(c) = cities.cities().iter().find(|c| c.area == *area) {
+            candidates.push(c.id);
+        }
+    }
+    if let Some(id) = candidates.iter().copied().find(|id| has(*id)) {
+        return Some(id);
+    }
+    let haifa = cities.by_hebrew("חיפה").or_else(|| cities.cities().iter().find(|c| c.he.starts_with("חיפה"))).map(|c| c.id);
+    if let Some(id) = haifa.filter(|id| has(*id)) {
+        return Some(id);
+    }
+    cities.cities().iter().map(|c| c.id).find(|id| has(*id))
+}
+
+/// Stop a running playback preview (an edit, a rule switch, leaving the editor). A live alert is not touched.
+pub fn stop_rule_preview(ui: &AppWindow) {
+    if !ui.get_rule_preview_playing() {
+        return;
+    }
+    PREVIEW_AUDIO.with(|a| {
+        if let Some(tx) = a.borrow().as_ref() {
+            let _ = tx.send(audio::AudioCmd::StopPreview);
+        }
+    });
+    PREVIEW_GEN.with(|g| g.set(g.get() + 1));
+    ui.set_rule_preview_playing(false);
+    ui.set_rule_preview_part(-1);
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AddTarget {
+    RuleStep(usize),
+    Settings(i32),
+}
+
+/// Native single-file dialog filtered to MP3 and WAV. None when cancelled or no dialog is available.
+fn choose_audio_file(lang: Lang) -> Option<PathBuf> {
+    let title = tr(lang, "mysounds.add");
+    let filter = tr(lang, "mysounds.filter");
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = '{filter}|*.mp3;*.wav'; $d.Title = '{title}'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output $d.FileName }}"
+        );
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]).output().ok()?;
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!p.is_empty()).then(|| PathBuf::from(p));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!("POSIX path of (choose file with prompt "{title}" of type {{"mp3", "wav"}})");
+        let out = std::process::Command::new("osascript").args(["-e", &script]).output().ok()?;
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!p.is_empty()).then(|| PathBuf::from(p));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = std::process::Command::new("zenity")
+            .args(["--file-selection", &format!("--title={title}"), &format!("--file-filter={filter} | *.mp3 *.wav *.MP3 *.WAV")])
+            .output()
+            .ok()?;
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return (!p.is_empty()).then(|| PathBuf::from(p));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// "Add a sound…": pick a file, import it, and select it in the picker that asked.
+fn add_sound_flow(ui: &AppWindow, data: &std::path::Path, target: AddTarget, lang: Lang, settings_for_sounds: &Rc<RefCell<AppSettings>>) -> Option<custom_sounds::CustomSound> {
+    let path = choose_audio_file(lang)?;
+    match custom_sounds::import(data, &path) {
+        Ok((sound, _)) => {
+            show_sounds(ui, &settings_for_sounds.borrow(), lang);
+            match target {
+                AddTarget::RuleStep(i) => {
+                    let mut steps = steps_from_ui(ui);
+                    if rules_ui::edit_steps(&mut steps, rules_ui::StepEdit::Sound(i, Some(sound.id.clone()))) {
+                        steps_to_ui(ui, &steps);
+                    }
+                }
+                AddTarget::Settings(_) => {}
+            }
+            refresh_my_sounds(ui, data, lang);
+            Some(sound)
+        }
+        Err(e) => {
+            ui.set_sound_status(tr(lang, e.key()).into());
+            None
+        }
+    }
+}
+
+/// Push the My sounds list to Settings.
+fn refresh_my_sounds(ui: &AppWindow, data: &std::path::Path, lang: Lang) {
+    let rows: Vec<MySoundRow> = custom_sounds::load(data)
+        .into_iter()
+        .map(|s| MySoundRow {
+            id: s.id.into(),
+            name: s.name.into(),
+            duration: custom_sounds::duration_text(s.duration_ms).into(),
+        })
+        .collect();
+    let _ = lang;
+    ui.set_my_sounds(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Rules (saved, including disabled) that use a custom sound in any step, counted once each.
+fn rules_using(rules: &[PriorityRule], id: &str) -> usize {
+    rules.iter().filter(|r| r.sound_steps().iter().any(|s| s.sound.as_deref() == Some(id))).count()
+}
+
+fn settings_using(s: &AppSettings, id: &str) -> bool {
+    s.alert_sound == id || s.baseline_sound == id || s.all_clear_sound == id
+}
+
+fn delete_confirm_text(lang: Lang, name: &str, rules: usize, settings: bool) -> String {
+    let q = |k: &str| tr(lang, k).replace("{name}", name).replace("{n}", &rules.to_string());
+    let he = lang == Lang::He;
+    let mut t = match (rules, settings) {
+        (0, true) => q(if he { "mysounds.del.settings" } else { "mysounds.del.settings" }),
+        (1, _) => q("mysounds.del.one"),
+        _ => q("mysounds.del.many"),
+    };
+    if rules > 0 && settings {
+        t.push(' ');
+        t.push_str(&tr(lang, "mysounds.del.also_settings"));
+    }
+    t
+}
+
+/// Replace a deleted custom sound everywhere: rule steps become the default sound, Settings return to their defaults.
+fn forget_custom_sound(rules: &mut [PriorityRule], s: &mut AppSettings, id: &str) {
+    for r in rules.iter_mut() {
+        let mut steps = r.sound_steps();
+        let mut changed = false;
+        for st in steps.iter_mut() {
+            if st.sound.as_deref() == Some(id) {
+                st.sound = None;
+                changed = true;
+            }
+        }
+        if changed {
+            r.set_sound_steps(steps);
+        }
+    }
+    if s.alert_sound == id {
+        s.alert_sound = "threat0".into();
+    }
+    if s.baseline_sound == id {
+        s.baseline_sound = "early_warning".into();
+    }
+    if s.all_clear_sound == id {
+        s.all_clear_sound = "event_ended".into();
+    }
+}
+
+/// "New early warning · 05:16" on the card of a live (not cleared) alert when an early warning arrived later
+/// for one of its places. Empty otherwise.
+fn early_warning_note(alert: &warroom_core::Alert, state: &runtime::ViewState, lang: Lang) -> String {
+    use warroom_core::ThreatKind;
+    if alert.threat == ThreatKind::EarlyWarning || alert.threat == ThreatKind::AllClear {
+        return String::new();
+    }
+    let ids: std::collections::HashSet<i64> = alert.cities.iter().map(|c| c.id).collect();
+    let live_here = state.active.iter().any(|c| ids.contains(&c.city_id) && c.threat != ThreatKind::EarlyWarning && c.cleared_at_ms.is_none());
+    if !live_here && !alert.is_nationwide {
+        return String::new();
+    }
+    let latest = state
+        .active
+        .iter()
+        .filter(|c| c.threat == ThreatKind::EarlyWarning && (alert.is_nationwide || ids.contains(&c.city_id)) && c.receipt_ms >= alert.receipt_ms)
+        .map(|c| c.receipt_ms)
+        .max();
+    match latest {
+        Some(ms) => tr(lang, "card.new_early").replace("{t}", &clock_hm(ms)),
+        None => String::new(),
+    }
 }

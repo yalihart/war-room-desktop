@@ -30,7 +30,44 @@ pub enum AudioCmd {
     Stop,
     /// Hear a catalog tone, or a rule's whole sequence, from Setup. Does not take the alert priority lock.
     Preview { steps: Vec<SoundPlay>, volume: f32 },
+    /// Spec 27: the enabled playback parts in the rule's order, one after another, on one player.
+    Sequence {
+        parts: Vec<SeqPart>,
+        priority: AlertPriority,
+        volume: f32,
+        /// Repeat until acknowledged: further rounds play only the Sound part.
+        repeat: bool,
+        /// The Settings alert sound, played once if every part's files are missing.
+        fallback: String,
+    },
+    /// A preview of a playback order. Does not take the alert priority lock.
+    PreviewSequence { parts: Vec<SeqPart>, volume: f32 },
+    /// Stop a preview only; a live alert keeps playing.
+    StopPreview,
+    /// A sound of a pop-up that does not take focus: it never cuts the sound playing; it plays right after it.
+    /// Played at once when nothing is playing.
+    AfterCurrent(Box<AudioCmd>),
 }
+
+/// One part of an ordered playback.
+#[derive(Clone, Debug)]
+pub enum SeqPart {
+    Sound(Vec<SoundPlay>),
+    /// Spoken clips (the alert type, or place names), played in this order.
+    Clips(Vec<Spoken>),
+    /// Quiet between two parts.
+    Gap(Duration),
+}
+
+/// A spoken clip: a recorded place file, or a built-in clip by id (the alert type).
+#[derive(Clone, Debug)]
+pub enum Spoken {
+    File(PathBuf),
+    Builtin(String),
+}
+
+/// Quiet between the alert-type clip and the first place name when they play back to back.
+pub const TYPE_TO_PLACES_GAP: Duration = Duration::from_millis(350);
 
 struct Clip {
     path: PathBuf,
@@ -144,18 +181,28 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
     // A sound that repeats until acknowledged: its steps and volume, when it gives up, and when the tone last ended.
     let mut again: Option<(Vec<SoundPlay>, f32, Instant)> = None;
     let mut ended: Option<Instant> = None;
+    let mut previewing = false;
+    let mut deferred: std::collections::VecDeque<AudioCmd> = std::collections::VecDeque::new();
+    let mut held: Option<AudioCmd> = None;
     loop {
-        let cmd = match rx.recv_timeout(Duration::from_millis(80)) {
+        // A deferred sound starts once nothing else is playing.
+        if held.is_none() && !deferred.is_empty() && again.is_none() && tone_idle_for_deferred(&out, &queue, playing_announce) {
+            held = deferred.pop_front();
+        }
+        let cmd = match held.take() {
+            Some(c) => Some(c),
+            None => match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(cmd) => Some(cmd),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
+        },
         };
         let now = unix_ms();
         if gate.tick(now) {
             playing_announce = false;
         }
         // A sound needs the device: reopen it if an idle spin closed it (the open is the only added latency).
-        if out.is_none() && matches!(cmd, Some(AudioCmd::Play { .. } | AudioCmd::Announce { .. } | AudioCmd::Preview { .. })) {
+        if out.is_none() && matches!(cmd, Some(AudioCmd::Play { .. } | AudioCmd::Announce { .. } | AudioCmd::Preview { .. } | AudioCmd::Sequence { .. } | AudioCmd::PreviewSequence { .. })) {
             out = open_out();
             watch.restart();
         }
@@ -168,7 +215,72 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
         let (tone, announce) = (&o.tone, &o.announce);
         if let Some(cmd) = cmd {
             match cmd {
+                AudioCmd::AfterCurrent(inner) => {
+                    let busy = again.is_some() || !tone_idle_for_deferred(&out, &queue, playing_announce) || !deferred.is_empty();
+                    if busy {
+                        deferred.push_back(*inner);
+                    } else {
+                        held = Some(*inner);
+                    }
+                    continue;
+                }
+                AudioCmd::PreviewSequence { parts, volume } => {
+                    // A live alert holds the lock: a preview never starts over it.
+                    if gate.held() {
+                        continue;
+                    }
+                    again = None;
+                    announce.stop();
+                    playing_announce = false;
+                    queue.clear();
+                    tone.stop();
+                    tone.set_volume(volume.clamp(0.0, 1.0));
+                    append_parts(tone, sounds_dir.as_deref(), &parts, "");
+                    previewing = true;
+                }
+                AudioCmd::StopPreview => {
+                    if previewing && !gate.held() {
+                        tone.stop();
+                    }
+                    previewing = false;
+                }
+                AudioCmd::Sequence { parts, priority, volume, repeat, fallback } => {
+                    previewing = false;
+                    let key = parts.iter().find_map(|p| match p {
+                        SeqPart::Sound(steps) => steps.first().map(|s| s.sound_id.clone()),
+                        SeqPart::Clips(_) | SeqPart::Gap(_) => None,
+                    }).unwrap_or_else(|| "voice".to_string());
+                    // A lower-priority sound while a higher one holds the lock is not dropped: it plays right after.
+                    if gate.outranked(priority, now) {
+                        deferred.push_back(AudioCmd::Sequence { parts, priority, volume, repeat, fallback });
+                        continue;
+                    }
+                    match gate.admit(&key, priority, now) {
+                        SoundAdmit::Ignore => {}
+                        SoundAdmit::Play { generation } => {
+                            announce.stop();
+                            playing_announce = false;
+                            queue.clear();
+                            tone.stop();
+                            tone.set_volume(volume.clamp(0.0, 1.0));
+                            let started = append_parts(tone, sounds_dir.as_deref(), &parts, &fallback);
+                            if !started {
+                                gate.release(generation);
+                            }
+                            let sound = parts.iter().find_map(|p| match p {
+                                SeqPart::Sound(steps) if !steps.is_empty() => Some(steps.clone()),
+                                _ => None,
+                            });
+                            again = match (started && repeat, sound) {
+                                (true, Some(steps)) => Some((steps, volume, Instant::now() + Duration::from_secs(warroom_core::REPEAT_CAP_S))),
+                                _ => None,
+                            };
+                            ended = None;
+                        }
+                    }
+                }
                 AudioCmd::Preview { steps, volume } => {
+                    previewing = true;
                     again = None;
                     gate.stop();
                     announce.stop();
@@ -184,6 +296,7 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
                     }
                 }
                 AudioCmd::Stop => {
+                    previewing = false;
                     again = None;
                     tone.stop();
                     announce.stop();
@@ -197,8 +310,13 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
                     volume,
                     repeat,
                 } => {
+                    previewing = false;
                     let Some(sound_id) = steps.first().map(|s| s.sound_id.clone()) else { continue };
                     if sound_id == SOUND_SILENT {
+                        continue;
+                    }
+                    if gate.outranked(priority, now) {
+                        deferred.push_back(AudioCmd::Play { steps, priority, volume, repeat });
                         continue;
                     }
                     match gate.admit(&sound_id, priority, now) {
@@ -299,6 +417,80 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
     }
 }
 
+/// Queue ordered parts on one player, so they play one after another. A spoken clip that is missing is skipped.
+/// When nothing at all could be queued and `fallback` is set, the built-in default alert sound plays once.
+fn append_parts(player: &Player, dir: Option<&Path>, parts: &[SeqPart], fallback: &str) -> bool {
+    let mut queued = false;
+    let mut gap = Duration::ZERO;
+    // A gap only counts once something has played, and is dropped when nothing follows.
+    for part in parts {
+        match part {
+            SeqPart::Gap(d) => {
+                if queued {
+                    gap += *d;
+                }
+            }
+            SeqPart::Sound(steps) => {
+                if append_steps_after(player, dir, steps, &mut gap) {
+                    queued = true;
+                }
+            }
+            SeqPart::Clips(clips) => {
+                for clip in clips {
+                    let dec = match clip {
+                        Spoken::File(path) => std::fs::read(path).ok().and_then(decode),
+                        // No fallback for a spoken clip: a missing one is skipped, never replaced by a tone.
+                        Spoken::Builtin(id) => clip_bytes(dir, id).and_then(decode),
+                    };
+                    match dec {
+                        Some(dec) => {
+                            player.append(dec.delay(gap));
+                            gap = Duration::ZERO;
+                            queued = true;
+                        }
+                        None => eprintln!("warroom: spoken clip {clip:?} could not be loaded; skipped"),
+                    }
+                }
+            }
+        }
+    }
+    if !queued && !fallback.is_empty() {
+        if let Some(dec) = load_step(dir, fallback) {
+            player.append(dec);
+            queued = true;
+        }
+    }
+    queued
+}
+
+/// `append_steps`, starting after a pending gap.
+fn append_steps_after(player: &Player, dir: Option<&Path>, steps: &[SoundPlay], gap: &mut Duration) -> bool {
+    let mut queued = false;
+    for step in steps {
+        if step.sound_id == SOUND_SILENT {
+            continue;
+        }
+        for _ in 0..step.repeat.max(1) {
+            let Some(dec) = load_step(dir, &step.sound_id) else { break };
+            player.append(dec.delay(*gap));
+            *gap = Duration::ZERO;
+            queued = true;
+        }
+        if queued {
+            *gap += Duration::from_secs(u64::from(step.pause_s));
+        }
+    }
+    queued
+}
+
+/// Nothing is playing or waiting to be announced.
+fn tone_idle_for_deferred(out: &Option<Out>, queue: &[Clip], playing_announce: bool) -> bool {
+    match out {
+        Some(o) => o.tone.empty() && o.announce.empty() && queue.is_empty() && !playing_announce,
+        None => true,
+    }
+}
+
 /// Queue a sound sequence on the tone player: each step `repeat` times back to back, then its pause (as a delay on
 /// the next sound). A step whose file is missing or unreadable is skipped. True when anything was queued.
 fn append_steps(player: &Player, dir: Option<&Path>, steps: &[SoundPlay]) -> bool {
@@ -326,7 +518,18 @@ fn decode(bytes: Vec<u8>) -> Option<ClipDecoder> {
 }
 
 /// The bytes of sound id: the file in dir when it is there and decodes, otherwise the clip built into the executable.
+/// App data folder, where My sounds live (`custom-sounds/`).
+static CUSTOM_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_custom_data_dir(dir: PathBuf) {
+    let _ = CUSTOM_DATA.set(dir);
+}
+
 fn clip_bytes(dir: Option<&Path>, id: &str) -> Option<Vec<u8>> {
+    if id.starts_with("custom-") {
+        // A missing or unreadable custom file falls through to the built-in fallback chain below the caller.
+        return CUSTOM_DATA.get().and_then(|d| crate::custom_sounds::path_for(d, id)).and_then(|p| std::fs::read(p).ok());
+    }
     if let Some(bytes) = dir.and_then(|d| resolve_sound(d, id)).and_then(|p| std::fs::read(p).ok()) {
         if decode(bytes.clone()).is_some() {
             return Some(bytes);
@@ -498,4 +701,9 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The file of a built-in clip in the sounds folder, if present.
+pub fn builtin_clip_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    resolve_sound(dir, id)
 }

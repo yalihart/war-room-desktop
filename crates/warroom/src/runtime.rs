@@ -421,7 +421,18 @@ fn handle_draft(
             crate::ops::shift_alert(dir, &a.id, now, a.threat.as_str(), &format!("{:?}", a.priority).to_lowercase(), &places);
         }
     }
-    dispatch_audio(audio, sounds, &outcome);
+    // Sound follows focus: only a new Critical (which takes focus) may pre-empt the sound playing.
+    // Any other alert that opens a card while cards are queued plays right after the current sound, never dropped.
+    let defer = outcome.decision.popup
+        && view
+            .lock()
+            .map(|v| {
+                !v.popups.is_empty()
+                    && !(outcome.alert.priority == warroom_core::AlertPriority::Critical
+                        && !v.popups.iter().any(|p| p.priority == warroom_core::AlertPriority::Critical))
+            })
+            .unwrap_or(false);
+    dispatch_audio(audio, sounds, &outcome, defer);
     if extensions.try_send(outcome.summary()).is_err() {
         pipeline.diag.extension_drops = pipeline.diag.extension_drops.saturating_add(1);
     }
@@ -469,8 +480,93 @@ fn select_live_voice(outcome: &mut IngestOutcome, live: bool) {
     }
 }
 
-fn dispatch_audio(audio: &Sender<AudioCmd>, sounds: &Option<PathBuf>, outcome: &IngestOutcome) {
+/// The ordered parts of a decision (spec 27), or None when it plays through the older path unchanged:
+/// legacy order with the alert type off, an unmatched alert, or an all-clear.
+pub fn ordered_parts(d: &warroom_core::AlertDecision, alert: &warroom_core::Alert, sounds: &Option<PathBuf>) -> Option<Vec<crate::audio::SeqPart>> {
+    use crate::audio::{SeqPart, Spoken};
+    if d.threat == ThreatKind::AllClear || d.matched_rule_id.is_none() {
+        return None;
+    }
+    let order = warroom_core::normalize_playback_order(&d.playback_order);
+    if !d.announce_alert_type && order == warroom_core::legacy_playback_order() {
+        return None;
+    }
+    if d.muted {
+        return Some(Vec::new());
+    }
+    let sound_on = d.play_sound && d.sound_id != warroom_core::SOUND_SILENT;
+    let steps = if d.sequence.is_empty() {
+        vec![warroom_core::SoundPlay { sound_id: d.sound_id.clone(), repeat: 1, pause_s: 0 }]
+    } else {
+        d.sequence.clone()
+    };
+    let places: Vec<Spoken> = if d.announce_cities {
+        sounds
+            .as_ref()
+            .map(|dir| {
+                let ids: Vec<i64> = match &d.announce_city_ids {
+                    Some(ids) => ids.clone(),
+                    None => alert.cities.iter().map(|c| c.id).collect(),
+                };
+                city_clips(dir, &ids).into_iter().map(Spoken::File).collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let type_clip = if d.announce_alert_type {
+        warroom_core::sounds::alert_type_clip(d.threat, d.is_drill)
+    } else {
+        None
+    };
+    if d.announce_alert_type && type_clip.is_none() {
+        eprintln!("warroom: no spoken clip for alert type {:?}; alert-type announcement skipped", d.threat);
+    }
+    let mut parts: Vec<SeqPart> = Vec::new();
+    let mut prev_was_type = false;
+    for part in order {
+        match part {
+            warroom_core::Part::Sound if sound_on => {
+                parts.push(SeqPart::Sound(steps.clone()));
+                prev_was_type = false;
+            }
+            warroom_core::Part::AlertType if type_clip.is_some() => {
+                parts.push(SeqPart::Clips(vec![Spoken::Builtin(type_clip.unwrap().to_string())]));
+                prev_was_type = true;
+            }
+            warroom_core::Part::Places if !places.is_empty() => {
+                // Alert type then place names: the recorded clips only, with a short fixed pause between them.
+                if prev_was_type {
+                    parts.push(SeqPart::Gap(crate::audio::TYPE_TO_PLACES_GAP));
+                }
+                parts.push(SeqPart::Clips(places.clone()));
+                prev_was_type = false;
+            }
+            _ => {}
+        }
+    }
+    Some(parts)
+}
+
+fn dispatch_audio(audio: &Sender<AudioCmd>, sounds: &Option<PathBuf>, outcome: &IngestOutcome, defer: bool) {
+    let send = |cmd: AudioCmd| {
+        let _ = audio.send(if defer { AudioCmd::AfterCurrent(Box::new(cmd)) } else { cmd });
+    };
     let d = &outcome.decision;
+    if let Some(parts) = ordered_parts(d, &outcome.alert, sounds) {
+        if parts.is_empty() {
+            return;
+        }
+        let sound_on = parts.iter().any(|p| matches!(p, crate::audio::SeqPart::Sound(_)));
+        send(AudioCmd::Sequence {
+            parts,
+            priority: d.priority,
+            volume: d.volume,
+            repeat: d.repeat_until_ack && sound_on,
+            fallback: "redalert".to_string(),
+        });
+        return;
+    }
     if d.play_sound && d.sound_id != warroom_core::SOUND_SILENT {
         // the rule's sequence, or its one sound played once
         let steps = if d.sequence.is_empty() {
@@ -478,7 +574,7 @@ fn dispatch_audio(audio: &Sender<AudioCmd>, sounds: &Option<PathBuf>, outcome: &
         } else {
             d.sequence.clone()
         };
-        let _ = audio.send(AudioCmd::Play { steps, priority: d.priority, volume: d.volume, repeat: d.repeat_until_ack });
+        send(AudioCmd::Play { steps, priority: d.priority, volume: d.volume, repeat: d.repeat_until_ack });
     }
     if d.announce_cities {
         if let Some(dir) = sounds {
@@ -488,7 +584,7 @@ fn dispatch_audio(audio: &Sender<AudioCmd>, sounds: &Option<PathBuf>, outcome: &
             };
             let files = city_clips(dir, &ids);
             if !files.is_empty() {
-                let _ = audio.send(AudioCmd::Announce {
+                send(AudioCmd::Announce {
                     files,
                     priority: d.priority,
                     volume: d.volume,
@@ -887,7 +983,7 @@ mod tests {
         let mut outcome = p.ingest_draft(draft, now)?;
         select_live_voice(&mut outcome, voice);
         let (tx, rx) = std::sync::mpsc::channel();
-        dispatch_audio(&tx, &None, &outcome);
+        dispatch_audio(&tx, &None, &outcome, false);
         match rx.try_recv() {
             Ok(AudioCmd::Play { steps, volume, repeat, .. }) => {
                 if steps[0].sound_id == warroom_core::sounds::EVENT_ENDED {
@@ -1073,6 +1169,27 @@ mod verification {
                             out.push(format!("play {} priority={} volume={:.2} repeat={}", ids.join("+"), priority.as_str(), volume, repeat));
                         }
                         AudioCmd::Announce { files, .. } => out.push(format!("announce {}", files.len())),
+                        AudioCmd::AfterCurrent(inner) => match *inner {
+                            AudioCmd::Play { steps, priority, .. } => {
+                                let ids: Vec<String> = steps.iter().map(|s| s.sound_id.clone()).collect();
+                                out.push(format!("after play {} priority={}", ids.join("+"), priority.as_str()));
+                            }
+                            AudioCmd::Sequence { parts, priority, .. } => {
+                                let ids: Vec<String> = parts.iter().filter_map(|p| match p {
+                                    crate::audio::SeqPart::Sound(steps) => Some(steps.iter().map(|s| s.sound_id.clone()).collect::<Vec<_>>().join("+")),
+                                    _ => None,
+                                }).collect();
+                                out.push(format!("after sequence {} priority={}", ids.join("+"), priority.as_str()));
+                            }
+                            _ => out.push("after other".into()),
+                        },
+                        AudioCmd::Sequence { parts, priority, .. } => {
+                            let ids: Vec<String> = parts.iter().filter_map(|p| match p {
+                                crate::audio::SeqPart::Sound(steps) => Some(steps.iter().map(|s| s.sound_id.clone()).collect::<Vec<_>>().join("+")),
+                                _ => None,
+                            }).collect();
+                            out.push(format!("sequence {} priority={}", ids.join("+"), priority.as_str()));
+                        }
                         _ => out.push("other".into()),
                     }
                 }
@@ -1262,6 +1379,10 @@ mod verification {
                 let _ = release_rx.recv_timeout(Duration::from_secs(10));
             }
             while let Ok(cmd) = audio_rx.recv() {
+                let cmd = match cmd {
+                    AudioCmd::AfterCurrent(inner) => *inner,
+                    other => other,
+                };
                 if let AudioCmd::Play { steps, .. } = cmd {
                     let _ = played_tx.send(steps[0].sound_id.clone());
                 }
@@ -1299,5 +1420,209 @@ mod verification {
         }
         drop(h);
         let _ = sink.join();
+    }
+    #[test]
+    fn early_warning_during_a_live_red_alert_fires_its_rule_sound_and_popup() {
+        let rules = {
+            let v = serde_json::json!([
+                {"id": "red", "name": "red", "enabled": true, "threatKinds": ["redAlert"], "priority": "high", "popup": true, "playSound": true},
+                {"id": "ew", "name": "ew", "enabled": true, "threatKinds": ["earlyWarning"], "priority": "medium", "popup": true, "playSound": true, "soundAsset": "early_warning"}
+            ]);
+            warroom_core::load_rules(&serde_json::to_vec(&v).unwrap())
+        };
+        let mut h = start(rules, &audible(), None);
+        let red = r#"{"type":"ALERT","data":{"notificationId":"red-1","time":100,"threat":0,"cities":["חיפה - כרמל, הדר ועיר תחתית"]}}"#;
+        h.frame(red);
+        h.barrier();
+        let red_audio = h.take_audio();
+        assert!(red_audio.iter().any(|a| a.starts_with("play")), "red sound: {red_audio:?}");
+        // T + 5 min: a new early warning for the same place, while the red is still live.
+        let ew = r#"{"type":"SYSTEM_MESSAGE","data":{"instructionType":0,"time":400,"titleHe":"התרעה מקדימה","citiesIds":[1302],"notificationId":"ew-after-red"}}"#;
+        h.frame(ew);
+        h.barrier();
+        // The board snapshot is published at most every 40 ms; pop-ups are written at once.
+        std::thread::sleep(Duration::from_millis(120));
+        let view = h.view.lock().unwrap();
+        let ew_popup = view.popups.iter().find(|a| a.notification_id.as_deref() == Some("ew-after-red")).expect("early warning opens its pop-up");
+        assert_eq!(ew_popup.matched_rule_id.as_deref(), Some("ew"), "the early-warning rule fired");
+        assert_eq!(ew_popup.threat, warroom_core::ThreatKind::EarlyWarning);
+        let threats: Vec<_> = view.active.iter().map(|c| (c.city_id, c.threat)).collect();
+        assert!(threats.iter().any(|t| t.1 == warroom_core::ThreatKind::RedAlert), "{threats:?}");
+        assert!(threats.iter().any(|t| t.1 == warroom_core::ThreatKind::EarlyWarning), "{threats:?}");
+        let red_alert = view.popups.iter().find(|a| a.notification_id.as_deref() == Some("red-1")).cloned().expect("red pop-up stays");
+        drop(view);
+        let ew_audio = h.take_audio();
+        eprintln!("EW_AUDIO {ew_audio:?}");
+        assert!(ew_audio.iter().any(|a| a.contains("early_warning")), "early warning sound was sent, not dropped: {ew_audio:?}");
+        let note = crate::early_warning_note(&red_alert, &h.view.lock().unwrap(), warroom_core::Lang::En);
+        assert!(note.starts_with("New early warning"), "card line: {note:?}");
+        let note_he = crate::early_warning_note(&red_alert, &h.view.lock().unwrap(), warroom_core::Lang::He);
+        assert!(note_he.starts_with("התרעה מקדימה חדשה"), "card line he: {note_he:?}");
+    }
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    use crate::audio::{SeqPart, Spoken, TYPE_TO_PLACES_GAP};
+    use warroom_core::{AlertDecision, AlertPriority, Part, ThreatKind};
+
+    fn decision(order: Vec<Part>, sound: bool, alert_type: bool, places: bool) -> AlertDecision {
+        AlertDecision {
+            priority: AlertPriority::High,
+            popup: true,
+            focus_window: false,
+            play_sound: sound,
+            sound_id: "redalert".into(),
+            volume: 1.0,
+            muted: false,
+            announce_cities: places,
+            announce_city_ids: Some(vec![10, 1000]),
+            matched_rule_id: Some("r".into()),
+            sequence: Vec::new(),
+            repeat_until_ack: true,
+            event_over_fallback: None,
+            playback_order: order,
+            announce_alert_type: alert_type,
+            threat: ThreatKind::RedAlert,
+            is_drill: false,
+        }
+    }
+
+    fn alert() -> warroom_core::Alert {
+        warroom_core::Alert {
+            id: "a".into(),
+            notification_id: None,
+            time_ms: 1,
+            receipt_ms: 1,
+            threat: ThreatKind::RedAlert,
+            feed_id: Some(0),
+            city_names_he: Vec::new(),
+            cities: Vec::new(),
+            is_drill: false,
+            is_nationwide: false,
+            system_text: None,
+            priority: AlertPriority::High,
+            matched_rule_id: Some("r".into()),
+        }
+    }
+
+    fn describe(parts: &[SeqPart]) -> Vec<String> {
+        parts
+            .iter()
+            .map(|p| match p {
+                SeqPart::Sound(_) => "sound".to_string(),
+                SeqPart::Gap(d) => format!("gap{}", d.as_millis()),
+                SeqPart::Clips(c) => c
+                    .iter()
+                    .map(|s| match s {
+                        Spoken::Builtin(id) => id.clone(),
+                        Spoken::File(f) => f.file_stem().unwrap().to_string_lossy().to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn voice_only_and_ordered_sequences_follow_the_rule_order() {
+        let dir = std::env::temp_dir().join(format!("wr-seq-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cities")).unwrap();
+        for id in [10, 1000] {
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds/cities").join(format!("{id}.mp3")),
+                dir.join("cities").join(format!("{id}.mp3")),
+            )
+            .ok();
+        }
+        let sounds = Some(dir.clone());
+        let cities_exist = [10, 1000].iter().all(|id| dir.join("cities").join(format!("{id}.mp3")).is_file());
+
+        // Legacy migrated rule: older path.
+        let legacy = decision(vec![Part::Sound, Part::AlertType, Part::Places], true, false, true);
+        assert!(ordered_parts(&legacy, &alert(), &sounds).is_none());
+
+        // Voice only: alert type then places, no sound, with the fixed pause between them.
+        let voice = decision(vec![Part::AlertType, Part::Places, Part::Sound], false, true, true);
+        let parts = ordered_parts(&voice, &alert(), &sounds).unwrap();
+        let d = describe(&parts);
+        assert_eq!(d[0], "threat0");
+        assert!(cities_exist);
+        assert_eq!(d, vec!["threat0", "gap350", "10,1000"]);
+        assert_eq!(TYPE_TO_PLACES_GAP.as_millis(), 350);
+
+        // Places before alert type: no pause inserted between them.
+        let rev = decision(vec![Part::Places, Part::AlertType, Part::Sound], false, true, true);
+        let d = describe(&ordered_parts(&rev, &alert(), &sounds).unwrap());
+        assert!(!d.iter().any(|p| p.starts_with("gap")));
+
+        // Sound between them: no extra pause.
+        let mid = decision(vec![Part::AlertType, Part::Sound, Part::Places], true, true, true);
+        let d = describe(&ordered_parts(&mid, &alert(), &sounds).unwrap());
+        assert_eq!(d.first().map(String::as_str), Some("threat0"));
+        assert!(!d.iter().any(|p| p.starts_with("gap")));
+
+        // Muted: nothing.
+        let mut muted = voice.clone();
+        muted.muted = true;
+        assert!(ordered_parts(&muted, &alert(), &sounds).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Which card to show after the queue changes (pop-up ordering).
+/// A new Critical takes focus at once, unless the card on screen is itself Critical. Any other new card
+/// (lower or equal priority) queues: the card on screen stays. With no new card, the card being read stays.
+pub fn choose_popup_index_focus(
+    prev: &[String],
+    prev_index: usize,
+    next: &[String],
+    dropped: &[String],
+    critical: &[String],
+) -> usize {
+    if next.is_empty() {
+        return 0;
+    }
+    let shown = prev.get(prev_index);
+    if shown.is_some_and(|s| dropped.contains(s)) || prev.is_empty() {
+        return 0;
+    }
+    let new_critical = next.iter().position(|id| !prev.contains(id) && critical.contains(id));
+    if let (Some(i), Some(s)) = (new_critical, shown) {
+        if !critical.contains(s) {
+            return i;
+        }
+    }
+    if let Some(s) = shown {
+        if let Some(i) = next.iter().position(|id| id == s) {
+            return i;
+        }
+    }
+    prev_index.min(next.len() - 1)
+}
+
+#[cfg(test)]
+mod popup_focus_tests {
+    use super::*;
+
+    fn v(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_new_critical_takes_focus_and_others_queue() {
+        // A High card is showing; a new Medium queues behind it.
+        assert_eq!(choose_popup_index_focus(&v(&["high"]), 0, &v(&["high", "med"]), &[], &[]), 0);
+        // A new Critical takes focus over the High on screen.
+        assert_eq!(choose_popup_index_focus(&v(&["high", "med"]), 0, &v(&["crit", "high", "med"]), &[], &v(&["crit"])), 0);
+        // The user is reading the second page; a new Critical still takes focus.
+        assert_eq!(choose_popup_index_focus(&v(&["high", "med"]), 1, &v(&["crit", "high", "med"]), &[], &v(&["crit"])), 0);
+        // A new Critical while a Critical is on screen queues (equal priority never steals).
+        assert_eq!(choose_popup_index_focus(&v(&["c1"]), 0, &v(&["c1", "c2"]), &[], &v(&["c1", "c2"])), 0);
+        // The user paged to a lower card; a new High does not steal focus.
+        assert_eq!(choose_popup_index_focus(&v(&["high", "low"]), 1, &v(&["high", "high2", "low"]), &[], &[]), 2);
+        // Nothing showing before: the first card.
+        assert_eq!(choose_popup_index_focus(&[], 0, &v(&["a"]), &[], &[]), 0);
     }
 }

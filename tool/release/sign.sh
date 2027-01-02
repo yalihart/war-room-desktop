@@ -1,6 +1,7 @@
 #!/bin/bash
 # sign.sh <dir> [--pubkey-hex HEX]
-# Signs every <dir>/manifest-*.json with the ed25519 key in $WARROOM_UPDATE_SIGNING_KEY_PEM (PKCS#8 PEM), writing
+# Signs <dir>/manifest.json (the merged manifest) and, in the transitional release, the legacy <dir>/manifest-*.json,
+# with the ed25519 key in $WARROOM_UPDATE_SIGNING_KEY_PEM (PKCS#8 PEM), writing
 # <manifest>.sig as 64 raw bytes (openssl pkeyutl -sign -rawin). Refuses to sign unless that key's public half equals
 # UPDATE_PUBKEY in crates/warroom-update/src/config.rs (or --pubkey-hex, which only tests use).
 # The key goes to a 0600 file in $RUNNER_TEMP and is removed on exit. Nothing here echoes it; never run this under `set -x`.
@@ -32,11 +33,23 @@ if [ "$have" != "$want" ]; then
   echo "::error::the signing key does not match the public key embedded in the app (UPDATE_PUBKEY). Nothing was signed."
   exit 1
 fi
+sign_one() {
+  openssl pkeyutl -sign -inkey "$keyfile" -rawin -in "$1" -out "$1.sig"
+  [ "$(wc -c < "$1.sig")" -eq 64 ] || { echo "::error::unexpected signature size for $1"; exit 1; }
+}
+[ -f "$dir/manifest.json" ] || { echo "::error::missing $dir/manifest.json"; exit 1; }
+sign_one "$dir/manifest.json"
 n=0
 for m in "$dir"/manifest-*.json; do
-  openssl pkeyutl -sign -inkey "$keyfile" -rawin -in "$m" -out "$m.sig"
-  [ "$(wc -c < "$m.sig")" -eq 64 ] || { echo "::error::unexpected signature size for $m"; exit 1; }
+  [ -e "$m" ] || continue
+  sign_one "$m"
   n=$((n + 1))
 done
-[ "$n" -eq 3 ] || { echo "::error::expected 3 manifests, found $n"; exit 1; }
-echo "signed $n manifests with the key whose public half is $want"
+# TRANSITIONAL: the transition release also carries the 3 legacy manifests; later releases carry none.
+# TODO: drop the legacy case after the transition release.
+case "$n" in
+  0) ;;
+  3) echo "transitional: also signed $n legacy per-platform manifests" ;;
+  *) echo "::error::expected 0 or 3 legacy manifests, found $n"; exit 1 ;;
+esac
+echo "signed manifest.json with the key whose public half is $want"

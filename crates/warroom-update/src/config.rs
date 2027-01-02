@@ -106,7 +106,10 @@ pub fn arch_name() -> &'static str {
     }
 }
 
-/// `manifest-<os>-<arch>.json`
+/// The merged manifest for every platform, and its signature `manifest.json.sig`.
+pub const MERGED_MANIFEST: &str = "manifest.json";
+
+/// Legacy per-platform manifest, `manifest-<os>-<arch>.json` (v0.1.0 releases; fallback when there is no `manifest.json`).
 pub fn manifest_asset(os: &str, arch: &str) -> String {
     format!("manifest-{os}-{arch}.json")
 }

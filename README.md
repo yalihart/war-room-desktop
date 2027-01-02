@@ -12,7 +12,7 @@ War Room watches the Tzofar (Tzeva Adom) alert feed, maps active alerts in real 
 
 ## Install
 
-Download the latest build for **Windows**, **macOS (universal)**, or **Linux** from the [Releases page](https://github.com/yalihart/war-room-desktop/releases).
+Download the latest build from the [Releases page](https://github.com/yalihart/war-room-desktop/releases): `warroom-windows-x64.exe` for **Windows**, `warroom-macos-universal.dmg` for **macOS (universal)**, or `warroom-linux-x64.AppImage` for **Linux** (make it executable with `chmod +x`, then run it).
 
 ### First-launch security warning
 

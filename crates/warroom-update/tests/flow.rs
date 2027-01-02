@@ -469,3 +469,165 @@ fn a_rolled_back_install_stays_on_the_row_and_the_version_is_not_offered_again()
     u.check_now();
     wait_for(&u, "ready", |s| s.phase == Phase::Ready);
 }
+
+// ---- merged manifest.json ------------------------------------------------------------------------------------------------
+
+/// Serve a merged manifest.json (+ .sig) listing linux-x64 and windows-x64, plus the package. Returns the manifest bytes.
+fn merged_release(r: &Rig, version: &str, package: &[u8], sign_with: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    let base = r.srv.base.clone();
+    let entry = |os: &str, arch: &str, asset: &str, bytes: &[u8]| {
+        serde_json::json!({"os": os, "arch": arch, "asset": asset, "url": format!("{base}/dl/{asset}"), "size": bytes.len(), "sha256": sha256_hex(bytes)})
+    };
+    let manifest = serde_json::json!({
+        "version": version,
+        "platforms": {
+            "linux-x64": entry("linux", "x64", "warroom-linux-x64.AppImage", package),
+            "windows-x64": entry("windows", "x64", "warroom-windows-x64.exe", b"WINDOWS"),
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let sig = sign_hex(sign_with, &manifest);
+    let assets = vec![
+        serde_json::json!({"name": "manifest.json", "size": manifest.len(), "browser_download_url": format!("{base}/dl/manifest.json")}),
+        serde_json::json!({"name": "manifest.json.sig", "size": 128, "browser_download_url": format!("{base}/dl/manifest.json.sig")}),
+    ];
+    r.srv.route("/dl/manifest.json", Reply::ok(manifest.clone()));
+    r.srv.route("/dl/manifest.json.sig", Reply::ok(sig.into_bytes()));
+    let release = serde_json::json!({"tag_name": format!("v{version}"), "draft": false, "prerelease": false, "assets": assets});
+    r.srv.route(LATEST, Reply::ok(release.to_string()).header("etag", "\"m1\"").header("date", "Mon, 30 Nov 2026 03:00:00 GMT"));
+    serve_package(&r.srv, "/dl/warroom-linux-x64.AppImage", package.to_vec(), None);
+    manifest
+}
+
+#[test]
+fn a_signed_merged_manifest_updates_this_platform() {
+    let r = rig("merged-ok");
+    let pkg = b"APPIMAGE-BUILD".repeat(300);
+    merged_release(&r, "1.1.0", &pkg, &test_key());
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "ready", |s| s.phase == Phase::Ready);
+    assert_eq!(r.srv.hits_for("/dl/warroom-linux-x64.AppImage"), 1);
+    let l = Layout::new(r.dir.join("updates"));
+    assert_eq!(install::read_staged(&l).unwrap().version, "1.1.0");
+    install::apply(&l, &r.exe, &Version::parse("1.0.0").unwrap(), 5);
+    assert_eq!(std::fs::read(&r.exe).unwrap(), pkg);
+}
+
+#[test]
+fn a_merged_manifest_with_a_bad_signature_is_refused_and_nothing_is_downloaded() {
+    let r = rig("merged-badsig");
+    let m = merged_release(&r, "1.1.0", b"APPIMAGE", &test_key());
+    let other = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    r.srv.route("/dl/manifest.json.sig", Reply::ok(sign_hex(&other, &m)));
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "refused", |s| matches!(s.phase, Phase::Failed(Fail::Corrupt)));
+    assert_eq!(r.srv.hits_for("/dl/warroom-linux-x64.AppImage"), 0, "the package is never fetched");
+    assert!(install::read_staged(&Layout::new(r.dir.join("updates"))).is_none());
+}
+
+#[test]
+fn a_merged_manifest_changed_after_signing_is_refused() {
+    let r = rig("merged-tamper");
+    let m = merged_release(&r, "1.1.0", b"APPIMAGE", &test_key());
+    let evil = String::from_utf8(m).unwrap().replace("1.1.0", "1.9.0");
+    r.srv.route("/dl/manifest.json", Reply::ok(evil));
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "refused", |s| matches!(s.phase, Phase::Failed(Fail::Corrupt)));
+    assert_eq!(r.srv.hits_for("/dl/warroom-linux-x64.AppImage"), 0);
+}
+
+#[test]
+fn a_merged_manifest_without_its_signature_does_not_fall_back_to_legacy() {
+    let r = rig("merged-nosig");
+    // A valid legacy manifest is also present, but the merged one is unsigned: refuse.
+    r.release("1.1.0");
+    merged_release(&r, "1.1.0", b"APPIMAGE", &test_key());
+    let base = r.srv.base.clone();
+    r.srv.route("/dl/manifest.json.sig", Reply::status(404));
+    // Drop the signature asset from the release listing.
+    let release = serde_json::json!({"tag_name": "v1.1.0", "draft": false, "prerelease": false, "assets": [
+        {"name": "manifest.json", "size": 1, "browser_download_url": format!("{base}/dl/manifest.json")},
+        {"name": "manifest-linux-x64.json", "size": 1, "browser_download_url": format!("{base}/dl/manifest-linux-x64.json")},
+        {"name": "manifest-linux-x64.json.sig", "size": 1, "browser_download_url": format!("{base}/dl/manifest-linux-x64.json.sig")},
+    ]});
+    r.srv.route(LATEST, Reply::ok(release.to_string()));
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "refused", |s| matches!(s.phase, Phase::Failed(Fail::Corrupt)));
+    assert_eq!(r.srv.hits_for("/dl/warroom"), 0);
+    assert_eq!(r.srv.hits_for("/dl/warroom-linux-x64.AppImage"), 0);
+}
+
+#[test]
+fn a_merged_manifest_without_this_platform_is_refused_cleanly() {
+    let r = rig("merged-noplatform");
+    let base = r.srv.base.clone();
+    let manifest = serde_json::json!({"version": "1.1.0", "platforms": {
+        "windows-x64": {"os": "windows", "arch": "x64", "asset": "warroom-windows-x64.exe", "url": format!("{base}/dl/warroom-windows-x64.exe"), "size": 7, "sha256": sha256_hex(b"WINDOWS")}
+    }})
+    .to_string()
+    .into_bytes();
+    let sig = sign_hex(&test_key(), &manifest);
+    r.srv.route("/dl/manifest.json", Reply::ok(manifest.clone()));
+    r.srv.route("/dl/manifest.json.sig", Reply::ok(sig.into_bytes()));
+    let release = serde_json::json!({"tag_name": "v1.1.0", "draft": false, "prerelease": false, "assets": [
+        {"name": "manifest.json", "size": manifest.len(), "browser_download_url": format!("{base}/dl/manifest.json")},
+        {"name": "manifest.json.sig", "size": 128, "browser_download_url": format!("{base}/dl/manifest.json.sig")},
+    ]});
+    r.srv.route(LATEST, Reply::ok(release.to_string()));
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "refused", |s| matches!(s.phase, Phase::Failed(Fail::Corrupt)));
+    assert!(r.env.logs.lock().unwrap().iter().any(|l| l.contains("no package for linux-x64")), "{:?}", r.env.logs.lock().unwrap());
+    assert_eq!(r.srv.hits_for("/dl/warroom-windows-x64.exe"), 0);
+}
+
+#[test]
+fn a_package_that_does_not_match_the_merged_manifest_sha256_is_refused() {
+    let r = rig("merged-shamis");
+    let pkg = b"APPIMAGE-BUILD".repeat(300);
+    merged_release(&r, "1.1.0", &pkg, &test_key());
+    let mut evil = pkg.clone();
+    evil[10] ^= 0xff;
+    serve_package(&r.srv, "/dl/warroom-linux-x64.AppImage", evil, None);
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "corrupt", |s| matches!(s.phase, Phase::Failed(Fail::Corrupt)));
+    assert!(install::read_staged(&Layout::new(r.dir.join("updates"))).is_none());
+}
+
+#[test]
+fn a_release_with_only_legacy_manifests_still_updates_a_new_client() {
+    // v0.1.0-style release: only manifest-linux-x64.json (+ .sig). The new client falls back to it.
+    let r = rig("legacy-fallback");
+    r.release("1.1.0");
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "ready", |s| s.phase == Phase::Ready);
+    assert_eq!(r.srv.hits_for("/dl/warroom"), 1);
+}
+
+#[test]
+fn the_merged_manifest_wins_over_legacy_manifests_in_the_same_release() {
+    let r = rig("merged-wins");
+    r.release("1.1.0");
+    let pkg = b"APPIMAGE-BUILD".repeat(300);
+    merged_release(&r, "1.1.0", &pkg, &test_key());
+    let base = r.srv.base.clone();
+    let release = serde_json::json!({"tag_name": "v1.1.0", "draft": false, "prerelease": false, "assets": [
+        {"name": "manifest.json", "size": 1, "browser_download_url": format!("{base}/dl/manifest.json")},
+        {"name": "manifest.json.sig", "size": 1, "browser_download_url": format!("{base}/dl/manifest.json.sig")},
+        {"name": "manifest-linux-x64.json", "size": 1, "browser_download_url": format!("{base}/dl/manifest-linux-x64.json")},
+        {"name": "manifest-linux-x64.json.sig", "size": 1, "browser_download_url": format!("{base}/dl/manifest-linux-x64.json.sig")},
+    ]});
+    r.srv.route(LATEST, Reply::ok(release.to_string()));
+    let u = r.start(true);
+    u.check_now();
+    wait_for(&u, "ready", |s| s.phase == Phase::Ready);
+    assert_eq!(r.srv.hits_for("/dl/warroom-linux-x64.AppImage"), 1);
+    assert_eq!(r.srv.hits_for("/dl/warroom"), 0, "the legacy payload is not used");
+}

@@ -1,7 +1,17 @@
 # Release pipeline. A push to main of this repository publishes the next GitHub Release.
 # A manual run is a dry run: it builds, signs and verifies, and never publishes.
 #
-#   preflight -> build (windows, macos, linux) -> sign (manifests + signatures, verified) -> publish (GitHub Release here)
+#   preflight -> build (windows, macos, linux) -> sign (manifest.json + signature, verified) -> publish (GitHub Release here)
+#
+# Release assets. Steady state, 6 assets:
+#   warroom-windows-x64.exe  warroom-macos-universal.dmg  warroom-linux-x64.AppImage
+#   manifest.json  manifest.json.sig  SHA256SUMS.txt
+# TRANSITIONAL: the first release built by this workflow also carries what installed v0.1.0 clients need, because they
+# only look for manifest-<platform>.json (+ .sig) and can only unpack the bare .exe, the macOS .zip and the Linux .tar.gz:
+#   manifest-windows-x64.json(.sig)  manifest-macos-universal.json(.sig)  manifest-linux-x64.json(.sig)
+#   warroom-macos-universal.zip  warroom-linux-x64.tar.gz
+# That makes 14 assets for the transition release. Set WARROOM_LEGACY_TRANSITION to 'false' for the release after it.
+# TODO: remove the transitional legacy assets (and this switch) once the transition release is published.
 #
 # Version: tool/release/next_version.py. No release yet -> the crate version (v0.1.0). Later pushes -> next patch,
 # unless Cargo.toml was raised above the latest release. The chosen version is stamped into the working tree
@@ -42,6 +52,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # TRANSITIONAL: 'true' also builds and signs the legacy per-platform manifests and payloads for v0.1.0 clients.
+  # TODO: set to 'false' for the release after the transition release, then remove the legacy code paths.
+  WARROOM_LEGACY_TRANSITION: 'true'
 
 jobs:
   preflight:
@@ -121,6 +134,12 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev
+
+      - name: Linux packaging dependencies (mksquashfs, used by appimagetool to build the AppImage)
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q squashfs-tools
 
       - name: Build (cargo build --release -p warroom --bin warroom)
         if: matrix.platform != 'macos-universal'
@@ -229,7 +248,9 @@ jobs:
             linux-x64)       bin=target/release/warroom ;;
             macos-universal) bin="target/bundle/War Room.app" ;;
           esac
-          python3 tool/release/package.py "${{ matrix.platform }}" "$bin" assets/sounds dist
+          legacy=()
+          if [ "$WARROOM_LEGACY_TRANSITION" = true ]; then legacy=(--legacy-transition); fi
+          python3 tool/release/package.py "${{ matrix.platform }}" "$bin" assets/sounds dist "${legacy[@]}"
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -255,11 +276,14 @@ jobs:
           path: dist
       - name: Install Rust (version from rust-toolchain.toml)
         run: rustup toolchain install --profile minimal
-      - name: Manifests (sizes and sha256 are taken from the final, OS-signed packages)
+      - name: Merged manifest.json (sizes and sha256 are taken from the final, OS-signed packages)
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
-        run: python3 tool/release/manifest.py "$TAG" "${{ github.repository }}" dist
-      - name: Sign the manifests (fails if the key is not the one embedded in the app)
+        run: |
+          legacy=()
+          if [ "$WARROOM_LEGACY_TRANSITION" = true ]; then legacy=(--legacy-transition); fi
+          python3 tool/release/manifest.py "$TAG" "${{ github.repository }}" dist "${legacy[@]}"
+      - name: Sign manifest.json (fails if the key is not the one embedded in the app)
         env:
           WARROOM_UPDATE_SIGNING_KEY_PEM: ${{ secrets.WARROOM_UPDATE_SIGNING_KEY_PEM }}
         run: bash tool/release/sign.sh dist
@@ -269,6 +293,8 @@ jobs:
         run: cargo run --locked -q -p warroom-update --example verify_release -- dist "$TAG" "${{ github.repository }}"
       - name: Checksums for people
         run: cd dist && sha256sum warroom-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Check the asset set (6 in steady state, 14 for the transitional release)
+        run: python3 tool/release/check_assets.py dist "$WARROOM_LEGACY_TRANSITION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
@@ -292,6 +318,8 @@ jobs:
         with:
           name: release-assets
           path: dist
+      - name: Check the asset set (6 in steady state, 14 for the transitional release)
+        run: python3 tool/release/check_assets.py dist "$WARROOM_LEGACY_TRANSITION"
       - name: Create the release (fails if it already exists or is not newer)
         env:
           GH_TOKEN: ${{ github.token }}

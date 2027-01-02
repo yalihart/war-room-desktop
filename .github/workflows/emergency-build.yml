@@ -1,0 +1,88 @@
+# Emergency relay-fallback artifact-only build (Windows, macOS, Linux).
+# NEVER publishes a GitHub Release or tag. Artifacts are downloaded manually with `gh run download`.
+name: emergency-build
+
+on:
+  push:
+    branches:
+      - 'emergency/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: emergency ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: linux-x64
+            runner: ubuntu-22.04
+          - platform: macos-universal
+            runner: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (version from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup toolchain install --profile minimal
+          if [ "${{ matrix.platform }}" = macos-universal ]; then
+            rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          fi
+          rustc --version
+      - name: Linux build dependencies
+        if: matrix.platform == 'linux-x64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev
+      - name: Build (Windows / Linux)
+        if: matrix.platform != 'macos-universal'
+        shell: bash
+        run: cargo build --locked --release -p warroom --bin warroom
+      - name: Build (macOS universal)
+        if: matrix.platform == 'macos-universal'
+        run: |
+          set -euo pipefail
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --locked --release -p warroom --bin warroom --target "$t"
+          done
+          mkdir -p target/universal
+          lipo -create -output target/universal/warroom target/aarch64-apple-darwin/release/warroom target/x86_64-apple-darwin/release/warroom
+          lipo -info target/universal/warroom
+      - name: Make War Room.app (macOS)
+        if: matrix.platform == 'macos-universal'
+        run: bash tool/release/make_app.sh target/universal/warroom "0.1.1-emergency.1" assets/sounds target/bundle
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          case "${{ matrix.platform }}" in
+            windows-x64)
+              python3 tool/release/package.py windows-x64 target/release/warroom.exe assets/sounds dist
+              cp target/release/warroom.exe dist/war-room-emergency-windows-x64.exe
+              ;;
+            linux-x64)
+              python3 tool/release/package.py linux-x64 target/release/warroom assets/sounds dist
+              ;;
+            macos-universal)
+              python3 tool/release/package.py macos-universal "target/bundle/War Room.app" assets/sounds dist
+              ;;
+          esac
+          ls -lh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emergency-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7

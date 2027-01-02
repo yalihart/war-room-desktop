@@ -38,7 +38,7 @@ pub use board::{ActiveBoard, ActiveCity, CityState, ExpireReport, Nationwide, Pl
 pub use cities::{City, CityIndex};
 pub use feed::{FeedGroup, FeedItem};
 pub use i18n::{tr, Lang, KEYS};
-pub use loopback::loopback_ws_url;
+pub use loopback::{allowed_relay_ws_url, loopback_ws_url};
 pub use model::*;
 pub use parse::{parse_frame, AlertDraft, FrameKind, FrameOutcome};
 pub use pipeline::{IngestOutcome, Pipeline};

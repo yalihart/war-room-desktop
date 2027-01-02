@@ -47,7 +47,7 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use warroom_core::{
-    tr, AppSettings, CityIndex, Lang,
+    tr, AppSettings, CityIndex, FeedSource, FeedSourceOrder, Lang,
     PolygonSet, PriorityRule, ThreatKind,
 };
 use warroom_persist::Db;
@@ -133,8 +133,9 @@ fn run() -> Result<(), String> {
             data.join("logs").join("warroom.log"),
         );
         let stop = Arc::new(AtomicBool::new(false));
-        net::spawn(rt.cmd_tx.clone(), stop.clone(), ws_recorder);
-        Some((rt, stop))
+        let source_order = Arc::new(std::sync::atomic::AtomicU8::new(settings.feed_source_order.as_u8()));
+        net::spawn(rt.cmd_tx.clone(), stop.clone(), ws_recorder, source_order.clone());
+        Some((rt, stop, source_order))
     };
 
     let (map_tx, map_rx) = std::sync::mpsc::channel();
@@ -174,6 +175,7 @@ fn run() -> Result<(), String> {
     ui.global::<Tokens>().set_os_reduce_motion(os_motion.load(std::sync::atomic::Ordering::Relaxed));
     ui.global::<Tokens>().set_motion(i32::from(settings.motion));
     ui.set_set_motion(i32::from(settings.motion));
+    ui.set_set_source_order(settings.feed_source_order.as_index());
     ui.set_set_auto_update(settings.auto_update);
     if let Some(p) = early.resume_page {
         ui.set_page(p);
@@ -189,9 +191,10 @@ fn run() -> Result<(), String> {
     let rules_ui = Rc::new(RefCell::new(rules));
     let settings_ui = Rc::new(RefCell::new(settings));
     let cities_ui = cities;
-    let cmd = runtime.as_ref().map(|(rt, _)| rt.cmd_tx.clone());
-    let audio = runtime.as_ref().map(|(rt, _)| rt.audio_tx.clone());
-    let view = runtime.as_ref().map(|(rt, _)| rt.view.clone());
+    let cmd = runtime.as_ref().map(|(rt, _, _)| rt.cmd_tx.clone());
+    let audio = runtime.as_ref().map(|(rt, _, _)| rt.audio_tx.clone());
+    let view = runtime.as_ref().map(|(rt, _, _)| rt.view.clone());
+    let source_order = runtime.as_ref().map(|(_, _, so)| so.clone());
     // The Rules tab: list, editor state, reorder, Save; the first rule is open at start.
     let rules_ctl = rules_ctl::RulesCtl::new(&ui, cmd.clone(), rules_ui.clone(), settings_ui.clone(), lang.clone(), cities_ui.clone(), data.clone());
     rules_ctl.wire(&ui);
@@ -201,6 +204,7 @@ fn run() -> Result<(), String> {
         &ui,
         cmd.clone(),
         audio.clone(),
+        source_order.clone(),
         settings_ui.clone(),
         lang.clone(),
         rules_ctl.clone(),
@@ -410,7 +414,7 @@ fn run() -> Result<(), String> {
                     seen.rev = state.rev;
                     let ui_conn = ui_conn_state(state.conn);
                     ui.set_conn(ui_conn);
-                    ui.set_conn_label(conn_label(lang, ui_conn, state.backoff_ms).into());
+                    ui.set_conn_label(conn_label(lang, ui_conn, state.backoff_ms, state.conn_source, state.conn_relay_source_down).into());
                     ui.set_backoff(if state.backoff_ms == 0 {
                         SharedString::default()
                     } else {
@@ -1293,7 +1297,7 @@ fn run() -> Result<(), String> {
     });
     // (The window is not touched before the event loop runs: its first placement happens on the first timer tick.)
     ui.run().map_err(|e| e.to_string())?;
-    if let Some((rt, stop)) = runtime {
+    if let Some((rt, stop, _)) = runtime {
         stop.store(true, Ordering::Relaxed);
         let _ = rt.cmd_tx.send(Cmd::Shutdown);
         let _ = rt.audio_tx.send(audio::AudioCmd::Stop);
@@ -1918,8 +1922,11 @@ fn wire_health(
         }
         if !label.is_empty() && ui.get_conn_label() != label.as_str() {
             ui.set_conn_label(label.into());
-        } else if label.is_empty() && connected && ui.get_conn_label() != tr(l, "status.connected").as_str() {
-            ui.set_conn_label(tr(l, "status.connected").into());
+        } else if label.is_empty() && connected {
+            let expected = connected_label(l, net::active_source());
+            if ui.get_conn_label() != expected.as_str() {
+                ui.set_conn_label(expected.into());
+            }
         }
         // a sound when the strip first shows, and again every few minutes while it stays (not while muted)
         if !strip.is_empty() && now >= next_sound {
@@ -2376,6 +2383,7 @@ fn wire(
     ui: &AppWindow,
     cmd: Option<std::sync::mpsc::Sender<Cmd>>,
     audio: Option<std::sync::mpsc::Sender<audio::AudioCmd>>,
+    source_order: Option<Arc<std::sync::atomic::AtomicU8>>,
     settings: Rc<RefCell<AppSettings>>,
     lang: Rc<RefCell<Lang>>,
     rules_ctl: Rc<rules_ctl::RulesCtl>,
@@ -2603,6 +2611,7 @@ fn wire(
     let ui_apply = ui.as_weak();
     let data_apply = data.clone();
     let rules_apply = rules_ctl.clone();
+    let source_order_apply = source_order.clone();
     ui.on_apply_settings(move || {
         let Some(ui) = ui_apply.upgrade() else { return };
         let mut s = settings_apply.borrow_mut();
@@ -2618,6 +2627,10 @@ fn wire(
         s.auto_ack_secs = ACK_STEPS.get(ui.get_set_ack_idx().max(0) as usize).copied().unwrap_or(0);
         s.appearance = ui.get_set_theme().clamp(0, 2) as u8;
         s.motion = ui.get_set_motion().clamp(0, 2) as u8;
+        s.feed_source_order = FeedSourceOrder::from_index(ui.get_set_source_order());
+        if let Some(so) = &source_order_apply {
+            so.store(s.feed_source_order.as_u8(), Ordering::Relaxed);
+        }
         s.auto_update = ui.get_set_auto_update();
         s.sanitize();
         // Let go of the settings before anything below reads them (the Rules list shows the default sound): holding
@@ -3294,7 +3307,7 @@ mod tests {
         let ctl = rules_ctl::RulesCtl::new(&ui, None, rules, settings.clone(), lang.clone(), cities.clone(), dir.clone());
         ctl.wire(&ui);
         ctl.initial();
-        wire(&ui, None, None, settings.clone(), lang.clone(), ctl, cities, dir.clone());
+        wire(&ui, None, None, None, settings.clone(), lang.clone(), ctl, cities, dir.clone());
         for (idx, want) in [(1, Lang::He), (0, Lang::En)] {
             ui.set_set_lang(idx);
             ui.invoke_apply_settings();
@@ -3760,9 +3773,28 @@ fn ui_conn_state(runtime_state: u8) -> i32 {
     }
 }
 
-fn conn_label(lang: Lang, conn: i32, backoff_ms: u64) -> String {
+fn connected_label(lang: Lang, source: Option<FeedSource>) -> String {
+    match source {
+        Some(FeedSource::Direct) => tr(lang, "status.connected_direct"),
+        Some(FeedSource::Relay) => tr(lang, "status.connected_relay"),
+        None => tr(lang, "status.connected"),
+    }
+}
+
+fn conn_label(
+    lang: Lang,
+    conn: i32,
+    backoff_ms: u64,
+    source: Option<FeedSource>,
+    relay_source_down: bool,
+) -> String {
+    if conn == 0 {
+        return connected_label(lang, source);
+    }
+    if relay_source_down {
+        return tr(lang, "status.relay_source_down");
+    }
     match conn {
-        0 => tr(lang, "status.connected"),
         1 => tr(lang, "status.connecting"),
         2 => tr(lang, "status.reconnecting").replace("{s}", &backoff_ms.div_ceil(1000).to_string()),
         _ => tr(lang, "status.disconnected"),

@@ -5790,7 +5790,7 @@ dependencies = [
 
 [[package]]
 name = "warroom"
-version = "0.1.0"
+version = "0.1.1-emergency.1"
 dependencies = [
  "chrono",
  "futures-util",
@@ -5817,7 +5817,7 @@ dependencies = [
 
 [[package]]
 name = "warroom-core"
-version = "0.1.0"
+version = "0.1.1-emergency.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5827,7 +5827,7 @@ dependencies = [
 
 [[package]]
 name = "warroom-persist"
-version = "0.1.0"
+version = "0.1.1-emergency.1"
 dependencies = [
  "rusqlite",
  "thiserror 2.0.21",
@@ -5836,7 +5836,7 @@ dependencies = [
 
 [[package]]
 name = "warroom-security"
-version = "0.1.0"
+version = "0.1.1-emergency.1"
 dependencies = [
  "directories",
  "hex",
@@ -5845,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "warroom-update"
-version = "0.1.0"
+version = "0.1.1-emergency.1"
 dependencies = [
  "ed25519-dalek",
  "fastrand",

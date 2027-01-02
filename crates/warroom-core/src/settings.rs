@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
+use crate::model::FeedSourceOrder;
 use crate::rules::EngineSettings;
 
 /// Settings keys earlier versions wrote and no version reads any more.
@@ -73,6 +74,9 @@ pub struct AppSettings {
     /// The wall map window (a second window with the map alone) was open: it opens again at the next start.
     #[serde(default)]
     pub wall_window: bool,
+    /// Primary vs backup alert feed order.
+    #[serde(default)]
+    pub feed_source_order: FeedSourceOrder,
 }
 
 fn eight() -> i8 {
@@ -132,6 +136,7 @@ impl Default for AppSettings {
             start_minimized: false,
             self_test_hour: 8,
             wall_window: false,
+            feed_source_order: FeedSourceOrder::DirectPrimary,
         }
     }
 }
@@ -205,6 +210,16 @@ mod tests {
         assert_eq!(s.lang, Lang::He);
         assert!((s.master_volume - 1.0).abs() < f32::EPSILON);
         assert_eq!(s.auto_ack_secs, 600);
+    }
+
+    #[test]
+    fn feed_source_order_defaults_to_direct_primary_and_roundtrips() {
+        assert_eq!(AppSettings::default().feed_source_order, FeedSourceOrder::DirectPrimary);
+        assert_eq!(AppSettings::load(br#"{"lang":"he"}"#).feed_source_order, FeedSourceOrder::DirectPrimary);
+        let relay = AppSettings::load(br#"{"feedSourceOrder":"relayPrimary"}"#);
+        assert_eq!(relay.feed_source_order, FeedSourceOrder::RelayPrimary);
+        let json = serde_json::to_string(&relay).unwrap();
+        assert!(json.contains("\"feedSourceOrder\":\"relayPrimary\""), "{json}");
     }
 
     #[test]

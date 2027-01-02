@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use warroom_core::{
+    FeedSource,
     Alert, AlertDraft, AlertPriority, ActiveCity, AppSettings, CityIndex, Diagnostics, EngineSettings,
     FeedGroup, FrameOutcome, HistoryRow, HistoryStats, IngestOutcome, Nationwide, Pipeline,
     PriorityRule, ThreatKind,
@@ -30,6 +31,8 @@ pub enum Cmd {
         state: u8,
         backoff_ms: u64,
         detail: String,
+        source: Option<FeedSource>,
+        relay_source_down: bool,
     },
     Reconnected,
     Shutdown,
@@ -39,6 +42,8 @@ pub struct ViewState {
     pub conn: u8,
     pub backoff_ms: u64,
     pub conn_detail: String,
+    pub conn_source: Option<FeedSource>,
+    pub conn_relay_source_down: bool,
     pub active: Vec<ActiveCity>,
     pub nationwide: Option<Nationwide>,
     pub feed: Vec<FeedGroup>,
@@ -66,6 +71,8 @@ impl ViewState {
             conn: 0,
             backoff_ms: 0,
             conn_detail: String::new(),
+            conn_source: None,
+            conn_relay_source_down: false,
             active: Vec::new(),
             nationwide: None,
             feed: Vec::new(),
@@ -325,10 +332,14 @@ fn alert_loop(
                     state,
                     backoff_ms,
                     detail,
+                    source,
+                    relay_source_down,
                 } => {
                     if let Ok(mut view) = view.lock() {
                         view.conn = state;
                         view.backoff_ms = backoff_ms;
+                        view.conn_source = source;
+                        view.conn_relay_source_down = relay_source_down;
                         if !detail.is_empty() {
                             view.conn_detail = detail.chars().take(180).collect();
                             view.diag.last_error = view.conn_detail.clone();

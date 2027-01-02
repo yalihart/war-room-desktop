@@ -326,4 +326,9 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
     l.set_ack_120(tr(lang, "ack.120").into());
     l.set_ack_300(tr(lang, "ack.300").into());
     l.set_popup_show_tip(tr(lang, "popup.show_tip").into());
+    l.set_settings_feed(tr(lang, "settings.feed").into());
+    l.set_settings_source_order(tr(lang, "settings.source_order").into());
+    l.set_settings_source_direct_primary(tr(lang, "settings.source_direct_primary").into());
+    l.set_settings_source_relay_primary(tr(lang, "settings.source_relay_primary").into());
+    l.set_settings_source_order_note(tr(lang, "settings.source_order_note").into());
 }

@@ -5,14 +5,14 @@
 //! outcome so the caller can do them after this returns. A duplicate is
 //! dropped before any of that.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use uuid::Uuid;
 
 use crate::board::{ActiveBoard, PlaceMatch};
 use crate::cities::CityIndex;
 use crate::feed::{feed_item_from_alert, group_feed, FeedGroup, FeedItem};
-use crate::model::{Alert, AlertPriority, AlertSummary, Diagnostics, ThreatKind, DEDUP_WINDOW_MS, FEED_CAP};
+use crate::model::{Alert, AlertPriority, AlertSummary, Diagnostics, ThreatKind, DEDUP_CAP, DEDUP_WINDOW_MS, FEED_CAP};
 use crate::parse::{AlertDraft, FrameKind};
 use crate::rules::{AlertDecision, EngineSettings, PriorityRule, RuleEngine};
 
@@ -30,6 +30,7 @@ pub struct Pipeline {
     board: ActiveBoard,
     feed: Vec<FeedItem>,
     dedup: HashMap<String, i64>,
+    dedup_order: VecDeque<(String, i64)>,
     pub diag: Diagnostics,
 }
 
@@ -42,6 +43,7 @@ impl Pipeline {
             board: ActiveBoard::default(),
             feed: Vec::new(),
             dedup: HashMap::new(),
+            dedup_order: VecDeque::new(),
             diag: Diagnostics::default(),
         }
     }
@@ -81,7 +83,17 @@ impl Pipeline {
     /// Drops what has run out. A city removed by the 60-minute safety timeout is closed in the
     /// feed too, so its event moves to Earlier as "event over" instead of sitting open.
     pub fn expire(&mut self, now_ms: i64) -> crate::board::ExpireReport {
-        self.dedup.retain(|_, seen| now_ms.saturating_sub(*seen) <= DEDUP_WINDOW_MS);
+        while let Some((_, seen)) = self.dedup_order.front() {
+            if now_ms.saturating_sub(*seen) > DEDUP_WINDOW_MS {
+                if let Some((old_key, old_seen)) = self.dedup_order.pop_front() {
+                    if self.dedup.get(&old_key) == Some(&old_seen) {
+                        self.dedup.remove(&old_key);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
         let report = self.board.expire_detail(now_ms);
         for he in &report.stale {
             let en = self.cities.by_hebrew(he).map(|c| c.en.clone()).into_iter().collect();
@@ -129,13 +141,22 @@ impl Pipeline {
     pub fn ingest_draft(&mut self, draft: AlertDraft, now_ms: i64) -> Option<IngestOutcome> {
         let mut alert = self.materialize(draft, now_ms);
         let key = alert.dedup_key();
-        self.dedup
-            .retain(|_, seen| now_ms.saturating_sub(*seen) <= DEDUP_WINDOW_MS);
-        if self.dedup.contains_key(&key) {
-            self.diag.duplicates = self.diag.duplicates.saturating_add(1);
-            return None;
+        // O(1) bounded dedup check on the hot alert path.
+        if let Some(&seen) = self.dedup.get(&key) {
+            if now_ms.saturating_sub(seen) <= DEDUP_WINDOW_MS {
+                self.diag.duplicates = self.diag.duplicates.saturating_add(1);
+                return None;
+            }
         }
-        self.dedup.insert(key, now_ms);
+        self.dedup.insert(key.clone(), now_ms);
+        self.dedup_order.push_back((key, now_ms));
+        while self.dedup_order.len() > DEDUP_CAP {
+            if let Some((old_key, old_seen)) = self.dedup_order.pop_front() {
+                if self.dedup.get(&old_key) == Some(&old_seen) {
+                    self.dedup.remove(&old_key);
+                }
+            }
+        }
 
         if alert.threat == ThreatKind::Unknown {
             self.diag.unknown_threats = self.diag.unknown_threats.saturating_add(1);
@@ -591,5 +612,51 @@ mod tests {
         assert_eq!(dropped, 500);
         assert_eq!(pipeline.board().len(), names.len());
         assert!(pipeline.feed_groups().len() <= crate::model::FEED_CAP);
+    }
+
+    #[test]
+    fn dedup_is_bounded_and_dedupes_across_dual_sources() {
+        let mut p = pipeline();
+        let draft = AlertDraft {
+            kind: FrameKind::Alert,
+            notification_id: Some("n1".into()),
+            time_ms: 1_700_000_000_000,
+            threat: ThreatKind::RedAlert,
+            feed_id: Some(0),
+            names_he: vec!["תל אביב".into()],
+            unknown_threat: false,
+            city_ids: vec![],
+            is_drill: false,
+            is_nationwide: false,
+            system_text: None,
+        };
+        // First source delivers alert -> ingested.
+        assert!(p.ingest_draft(draft.clone(), 1_000).is_some());
+        // Second source delivers same alert 50 ms later -> deduped.
+        assert!(p.ingest_draft(draft.clone(), 1_050).is_none());
+        // Same alert delivered again after a switchover 5 s later -> still deduped.
+        assert!(p.ingest_draft(draft, 6_000).is_none());
+        assert_eq!(p.diag.acted, 1);
+        assert_eq!(p.diag.duplicates, 2);
+
+        // Hard bound: inserting more than DEDUP_CAP distinct alerts caps the table size.
+        for i in 0..(DEDUP_CAP + 64) {
+            let d = AlertDraft {
+                kind: FrameKind::Alert,
+                notification_id: None,
+                time_ms: 1_700_000_000_000 + (i as i64 + 10) * 1000,
+                threat: ThreatKind::RedAlert,
+                feed_id: Some(0),
+                names_he: vec!["תל אביב".into()],
+            unknown_threat: false,
+                city_ids: vec![],
+                is_drill: false,
+                is_nationwide: false,
+                system_text: None,
+            };
+            let _ = p.ingest_draft(d, 10_000 + i as i64);
+        }
+        assert!(p.dedup.len() <= DEDUP_CAP);
+        assert!(p.dedup_order.len() <= DEDUP_CAP);
     }
 }

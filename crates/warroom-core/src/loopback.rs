@@ -26,8 +26,38 @@ pub fn loopback_ws_url(url: &str) -> bool {
     })
 }
 
+/// True only for a TLS `wss://` URL pointing strictly at the official Israeli relay host
+/// (`alerts.yalihart.com`), with no userinfo, whitespace, or look-alike host suffix.
+pub fn allowed_relay_ws_url(url: &str) -> bool {
+    if url.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'\\') {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("wss://alerts.yalihart.com") else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with('/')
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn relay_ws_url_allows_only_official_host() {
+        assert!(allowed_relay_ws_url(crate::RELAY_WS_URL));
+        assert!(allowed_relay_ws_url("wss://alerts.yalihart.com"));
+        assert!(allowed_relay_ws_url("wss://alerts.yalihart.com/socket"));
+        for bad in [
+            "ws://alerts.yalihart.com/socket",
+            "wss://alerts.yalihart.com.evil.com/socket",
+            "wss://alerts.yalihart.com@evil.com/socket",
+            "wss://evil.com/alerts.yalihart.com",
+            "wss://alerts.yalihart.com:443@evil.com/",
+            "wss://alerts.yalihart.com\n",
+            "",
+        ] {
+            assert!(!allowed_relay_ws_url(bad), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

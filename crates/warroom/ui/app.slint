@@ -335,6 +335,11 @@ export global L {
     in-out property <string> ack-120: "";
     in-out property <string> ack-300: "";
     in-out property <string> popup-show_tip: "";
+    in-out property <string> settings-feed: "";
+    in-out property <string> settings-source_order: "";
+    in-out property <string> settings-source_direct_primary: "";
+    in-out property <string> settings-source_relay_primary: "";
+    in-out property <string> settings-source_order_note: "";
 }
 
 export struct Row {
@@ -749,6 +754,7 @@ export component AppWindow inherits Window {
     in-out property <int> set-lang: 0;
     in-out property <int> set-theme: 0;
     in-out property <int> set-motion: 1;
+    in-out property <int> set-source-order: 0;
     in-out property <bool> set-muted: false;
     in-out property <bool> set-silent-exit: true;
     in-out property <bool> set-log: true;
@@ -1714,6 +1720,17 @@ export component AppWindow inherits Window {
                                 selected: root.set-motion;
                                 picked(i) => { root.set-motion = i; root.apply-settings(); }
                             }
+                        }
+                        Group {
+                            title: L.settings-feed;
+                            Label { text: L.settings-source_order; }
+                            Select {
+                                options: [L.settings-source_direct_primary, L.settings-source_relay_primary];
+                                selected: root.set-source-order;
+                                label: L.settings-source_order;
+                                picked(i) => { root.set-source-order = i; root.apply-settings(); }
+                            }
+                            Note { text: L.settings-source_order_note; }
                         }
                         Group {
                             title: L.news-title;

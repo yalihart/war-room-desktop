@@ -187,11 +187,79 @@ pub const NATIONWIDE_HE: &str = "רחבי הארץ";
 
 /// Official Tzofar socket. The server rejects the upgrade without Origin.
 pub const TZOFAR_WS_URL: &str = "wss://ws.tzevaadom.co.il/socket?platform=ANDROID";
+/// Israeli relay fallback (transparent websocket relay for networks blocking international traffic).
+pub const RELAY_WS_URL: &str = "wss://alerts.yalihart.com/socket?platform=ANDROID";
 pub const TZOFAR_ORIGIN: &str = "https://www.tzevaadom.co.il";
 pub const TZOFAR_USER_AGENT: &str = "Mozilla/5.0 (WarRoom)";
 
+/// Which upstream websocket serves the live alert feed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FeedSource {
+    #[default]
+    Direct,
+    Relay,
+}
+
+/// Operator preference for primary vs backup alert feed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FeedSourceOrder {
+    #[default]
+    DirectPrimary,
+    RelayPrimary,
+}
+
+impl FeedSourceOrder {
+    pub fn primary(self) -> FeedSource {
+        match self {
+            Self::DirectPrimary => FeedSource::Direct,
+            Self::RelayPrimary => FeedSource::Relay,
+        }
+    }
+
+    pub fn backup(self) -> FeedSource {
+        match self {
+            Self::DirectPrimary => FeedSource::Relay,
+            Self::RelayPrimary => FeedSource::Direct,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        if idx == 1 {
+            Self::RelayPrimary
+        } else {
+            Self::DirectPrimary
+        }
+    }
+
+    pub fn as_index(self) -> i32 {
+        match self {
+            Self::DirectPrimary => 0,
+            Self::RelayPrimary => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        if v == 1 {
+            Self::RelayPrimary
+        } else {
+            Self::DirectPrimary
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::DirectPrimary => 0,
+            Self::RelayPrimary => 1,
+        }
+    }
+}
+
 /// Exact-replay window. A genuine re-alert in a new second is a different key.
 pub const DEDUP_WINDOW_MS: i64 = 120_000;
+/// Hard bound on the in-memory dedup table so the alert path stays O(1) and bounded.
+pub const DEDUP_CAP: usize = 2_048;
 /// Nationwide overlay length, measured from receipt, never from the feed clock.
 pub const NATIONWIDE_TTL_MS: i64 = 120_000;
 /// Extra time a city polygon stays after its shelter countdown, then it drops.

@@ -234,7 +234,7 @@ catalog! {
     ("settings.base_sound", "Regular sound", "צליל רגיל"),
     ("settings.base_sound_note", "When no rule matches", "כשאף כלל לא מתאים"),
     ("settings.clear_sound", "Event-over sound", "צליל סיום אירוע"),
-    ("settings.clear_sound_note", "Used only when silent all-clear is off. Never the siren.", "בשימוש רק כשסיום שקט כבוי. לעולם לא הצופר."),
+    ("settings.clear_sound_note", "Generic tone outside rules, used only when silent all-clear is off. Each rule controls its own voice. Never the siren.", "צליל כללי מחוץ לכללים, בשימוש רק כשסיום שקט כבוי. כל כלל שולט בקול שלו. לעולם לא הצופר."),
     ("settings.preview", "Play", "השמעה"),
     ("settings.sound_default", "Use the alert siren", "צופר ההתרעה"),
     ("settings.mute", "Mute sounds", "השתקת צלילים"),

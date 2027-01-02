@@ -33,6 +33,9 @@ pub struct AlertDecision {
     pub sequence: Vec<SoundPlay>,
     /// The matched rule asks for its sound to repeat until the alert is acknowledged.
     pub repeat_until_ack: bool,
+    /// Set when a rule requested the event-over voice. Holds the generic sound to use instead
+    /// for a simulator or test alert, or `SOUND_SILENT` when that generic sound is off.
+    pub event_over_fallback: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -304,7 +307,8 @@ struct RuleDto {
     repeat_until_ack: bool,
     volume: f32,
     announce_cities: bool,
-    event_over_sound: bool,
+    /// `None` when an older file has no such field; the default then depends on the rule.
+    event_over_sound: Option<bool>,
 }
 
 impl Default for RuleDto {
@@ -330,14 +334,46 @@ impl Default for RuleDto {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
-            event_over_sound: true,
+            event_over_sound: None,
         }
     }
+}
+
+/// Stable id of the "Control room — active" starter rule.
+pub const CONTROL_ACTIVE_RULE_ID: &str = "seed-control-active";
+
+/// Default of the event-over toggle. Only "Control room — active" starts on.
+/// The stable id wins over the name, so renaming the rule does not change its default.
+pub fn default_event_over_sound(id: &str, name: &str) -> bool {
+    if id == CONTROL_ACTIVE_RULE_ID {
+        return true;
+    }
+    if id == "seed-control-preemptive" || id == NATIONWIDE_RULE_ID {
+        return false;
+    }
+    // Fallback for legacy rules that carry the control-room name under another id.
+    let normalized = name
+        .replace(['—', '–', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "control room active"
+            | "חדר בקרה פעיל"
+            | "חדר הבקרה פעיל"
+            | "חדר שליטה פעיל"
+            | "חדר מלחמה פעיל"
+    )
 }
 
 impl PriorityRule {
     pub fn from_value(value: &Value) -> Option<Self> {
         let dto: RuleDto = serde_json::from_value(value.clone()).ok()?;
+        let event_over_sound = dto
+            .event_over_sound
+            .unwrap_or_else(|| default_event_over_sound(&dto.id, &dto.name));
         if dto.id.trim().is_empty() {
             return None;
         }
@@ -372,7 +408,7 @@ impl PriorityRule {
             repeat_until_ack: dto.repeat_until_ack,
             volume: dto.volume.clamp(0.0, 1.0),
             announce_cities: dto.announce_cities,
-            event_over_sound: dto.event_over_sound,
+            event_over_sound,
         })
     }
 
@@ -462,7 +498,7 @@ fn starter_rules() -> Vec<PriorityRule> {
             repeat_until_ack: false,
             volume: 0.75,
             announce_cities: false,
-            event_over_sound: true,
+            event_over_sound: false,
         },
         PriorityRule {
             id: "seed-nationwide".into(),
@@ -485,7 +521,7 @@ fn starter_rules() -> Vec<PriorityRule> {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
-            event_over_sound: true,
+            event_over_sound: false,
         },
     ]
 }
@@ -554,17 +590,25 @@ impl<'a> RuleEngine<'a> {
             alert.priority = AlertPriority::Low;
             alert.matched_rule_id = None;
             let relevant = self.rules.iter().any(|r| r.plays_event_over(alert));
-            let silent =
-                self.settings.silent_exit || self.settings.globally_muted || !relevant;
+            let muted = self.settings.globally_muted;
+            // The rule toggle controls the voice. The global setting controls only the generic tone.
+            let generic = !self.settings.silent_exit && !muted;
+            let voice = relevant && !muted;
+            let silent = !voice && !generic;
+            let generic_sound = if generic {
+                self.settings.all_clear_sound.clone()
+            } else {
+                SOUND_SILENT.to_string()
+            };
             return AlertDecision {
                 priority: AlertPriority::Low,
                 popup: false,
                 focus_window: false,
                 play_sound: !silent,
-                sound_id: if silent {
-                    SOUND_SILENT.to_string()
+                sound_id: if voice {
+                    crate::sounds::CLEAR_TONE.to_string()
                 } else {
-                    self.settings.all_clear_sound.clone()
+                    generic_sound.clone()
                 },
                 volume: self.settings.all_clear_volume * self.settings.master_volume,
                 muted: silent,
@@ -573,6 +617,7 @@ impl<'a> RuleEngine<'a> {
                 matched_rule_id: None,
                 sequence: Vec::new(),
                 repeat_until_ack: false,
+                event_over_fallback: voice.then_some(generic_sound),
             };
         }
 
@@ -631,6 +676,7 @@ impl<'a> RuleEngine<'a> {
             // a rule that was too quiet for this threat gets the alert sound once; a loud rule keeps its sequence
             sequence: if needs_loud { Vec::new() } else { d.sequence },
             repeat_until_ack: d.repeat_until_ack,
+            event_over_fallback: d.event_over_fallback,
         }
     }
 
@@ -679,6 +725,7 @@ impl<'a> RuleEngine<'a> {
                     Vec::new()
                 },
                 repeat_until_ack: best.repeat_until_ack && best.play_sound && !self.settings.globally_muted,
+                event_over_fallback: None,
             };
         }
 
@@ -697,6 +744,7 @@ impl<'a> RuleEngine<'a> {
             matched_rule_id: None,
             sequence: Vec::new(),
             repeat_until_ack: false,
+            event_over_fallback: None,
         }
     }
 }
@@ -983,27 +1031,28 @@ mod tests {
 
     #[test]
     fn all_clear_is_silent_by_default_and_never_the_siren() {
-        let mut rules = seed_rules();
-        rules.push(event_over_rule("mine", vec![1]));
         let settings = EngineSettings::default();
         let a = alert(ThreatKind::AllClear, vec![city(1, 1)], false, false);
-        let d = decide_clear(&rules, &settings, a);
-        assert!(!d.popup && !d.focus_window && !d.play_sound);
-        assert_eq!(d.sound_id, SOUND_SILENT);
+        let mut rules = seed_rules();
+        rules.push(PriorityRule {
+            event_over_sound: false,
+            ..event_over_rule("mine", vec![1])
+        });
+        let d = decide_clear(&rules, &settings, a.clone());
+        assert_clear_silent(&d);
         assert_eq!(d.priority, AlertPriority::Low);
 
-        let settings = audible_clear();
-        let a = alert(ThreatKind::AllClear, vec![city(1, 1)], false, false);
-        assert_clear_silent(&decide_clear(&[], &settings, a.clone()));
-        let d = decide_clear(&rules, &settings, a);
+        let enabled = [event_over_rule("mine", vec![1])];
+        let d = decide_clear(&enabled, &audible_clear(), a);
         assert!(d.play_sound);
         assert_eq!(d.sound_id, "clear");
+        assert!(d.event_over_fallback.is_some());
         assert!(!d.popup);
     }
 
     #[test]
     fn all_clear_for_a_city_listed_in_city_ids_plays() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let r = event_over_rule("mine", vec![1]);
         let a = alert(ThreatKind::AllClear, vec![city(2, 2), city(1, 1)], false, false);
         let d = decide_clear(&[r], &settings, a);
@@ -1014,7 +1063,7 @@ mod tests {
 
     #[test]
     fn all_clear_matching_only_through_an_area_stays_silent() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mut r = event_over_rule("area", vec![]);
         r.area_codes = vec![4];
         let a = alert(ThreatKind::AllClear, vec![city(3, 4)], false, false);
@@ -1023,7 +1072,7 @@ mod tests {
 
     #[test]
     fn all_clear_for_an_unmatched_city_stays_silent() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mut disabled = event_over_rule("disabled", vec![2]);
         disabled.enabled = false;
         let anywhere = event_over_rule("anywhere", vec![]);
@@ -1039,7 +1088,7 @@ mod tests {
 
     #[test]
     fn all_clear_with_the_rule_toggle_off_stays_silent() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mut r = event_over_rule("mine", vec![1]);
         r.event_over_sound = false;
         for a in [
@@ -1052,7 +1101,7 @@ mod tests {
 
     #[test]
     fn nationwide_all_clear_plays_when_an_enabled_rule_names_cities() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mine = event_over_rule("mine", vec![1]);
         let raw = r#"{"type":"SYSTEM_MESSAGE","data":{"instructionType":1,"cities":["רחבי הארץ"]}}"#;
         let crate::parse::FrameOutcome::Alert(draft) = crate::parse::parse_frame(raw, 1_000) else {
@@ -1072,7 +1121,7 @@ mod tests {
 
     #[test]
     fn nationwide_all_clear_stays_silent_when_no_rule_names_cities() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mut rules = seed_rules();
         let everywhere = event_over_rule("everywhere", vec![]);
         let mut area = event_over_rule("area", vec![]);
@@ -1087,7 +1136,7 @@ mod tests {
 
     #[test]
     fn nationwide_all_clear_stays_silent_when_the_rule_toggle_is_off() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         let mut r = event_over_rule("mine", vec![1]);
         r.event_over_sound = false;
         let a = alert(ThreatKind::AllClear, vec![], false, true);
@@ -1096,7 +1145,7 @@ mod tests {
 
     #[test]
     fn all_clear_without_cities_that_is_not_nationwide_stays_silent() {
-        let settings = audible_clear();
+        let settings = EngineSettings::default();
         for raw in [
             r#"{"type":"SYSTEM_MESSAGE","data":{"instructionType":1,"cities":[]}}"#,
             r#"{"type":"SYSTEM_MESSAGE","data":{"titleHe":"האירוע הסתיים"}}"#,
@@ -1121,32 +1170,97 @@ mod tests {
     }
 
     #[test]
-    fn silent_exit_and_mute_override_every_all_clear_sound() {
+    fn mute_overrides_every_all_clear_sound() {
         let rules = vec![event_over_rule("mine", vec![1])];
-        for settings in [
-            EngineSettings { silent_exit: true, ..EngineSettings::default() },
-            EngineSettings { globally_muted: true, ..audible_clear() },
-            EngineSettings { silent_exit: true, globally_muted: true, ..EngineSettings::default() },
-        ] {
+        for silent_exit in [true, false] {
+            let settings = EngineSettings { silent_exit, globally_muted: true, ..EngineSettings::default() };
             for a in [
                 alert(ThreatKind::AllClear, vec![city(1, 1)], false, false),
+                alert(ThreatKind::AllClear, vec![city(2, 2)], false, false),
                 alert(ThreatKind::AllClear, vec![], false, true),
             ] {
-                assert_clear_silent(&decide_clear(&rules, &settings, a));
+                assert_clear_silent(&decide_clear(&rules, &settings, a.clone()));
+                assert_clear_silent(&decide_clear(&[], &settings, a));
             }
         }
     }
 
     #[test]
-    fn event_over_toggle_defaults_on_for_saved_rules_and_persists_when_off() {
-        let old = load_rules(br#"[{"id":"old","name":"old","cityIds":[1]}]"#);
-        assert!(old.iter().all(|r| r.event_over_sound));
-        let mut r = old.into_iter().find(|r| r.id == "old").unwrap();
-        r.event_over_sound = false;
-        let text = serde_json::to_vec(&vec![r]).unwrap();
-        let back = load_rules(&text);
-        assert!(!back.iter().find(|r| r.id == "old").unwrap().event_over_sound);
+    fn event_over_rule_plays_even_when_silent_exit_is_on() {
+        let settings = EngineSettings { silent_exit: true, ..EngineSettings::default() };
+        let rules = [event_over_rule("mine", vec![1])];
+        for a in [
+            alert(ThreatKind::AllClear, vec![city(1, 1)], false, false),
+            alert(ThreatKind::AllClear, vec![], false, true),
+        ] {
+            let d = decide_clear(&rules, &settings, a);
+            assert!(d.play_sound && !d.muted);
+            assert_eq!(d.event_over_fallback.as_deref(), Some(SOUND_SILENT));
+        }
     }
+
+    #[test]
+    fn silent_exit_controls_only_the_generic_clear_tone() {
+        let mut off = event_over_rule("off", vec![2]);
+        off.event_over_sound = false;
+        let rules = [event_over_rule("mine", vec![1]), off];
+        let generic = alert(ThreatKind::AllClear, vec![city(2, 2)], false, false);
+        assert_clear_silent(&decide_clear(&rules, &EngineSettings::default(), generic.clone()));
+        assert_clear_silent(&decide_clear(&[], &EngineSettings::default(), generic.clone()));
+
+        let d = decide_clear(&rules, &audible_clear(), generic);
+        assert!(d.play_sound);
+        assert_eq!(d.sound_id, "clear");
+        assert!(d.event_over_fallback.is_none());
+    }
+
+    #[test]
+    fn only_the_active_control_room_seed_starts_with_event_over_sound() {
+        let seeds = seed_rules();
+        assert_eq!(seeds.len(), 3);
+        for r in seeds {
+            assert_eq!(r.event_over_sound, r.id == "seed-control-active", "{}", r.id);
+        }
+    }
+
+    #[test]
+    fn migrated_event_over_toggle_uses_the_rule_id_and_keeps_saved_choices() {
+        let old = serde_json::json!([
+            {"id":"seed-control-active","name":"Renamed active","cityIds":[1]},
+            {"id":"seed-control-preemptive","name":"Control room — preemptive","cityIds":[1]},
+            {"id":"seed-nationwide","name":"Control room — active"},
+            {"id":"mine","name":"Mine","cityIds":[1]},
+            {"id":"legacy-en","name":"Control room — active","cityIds":[1]},
+            {"id":"legacy-he","name":"חדר בקרה — פעיל","cityIds":[1]},
+            {"id":"legacy-pre","name":"Control room — preemptive","cityIds":[1]},
+            {"id":"explicit-on","name":"Mine","eventOverSound":true},
+            {"id":"seed-control-active-copy","name":"Control room — preemptive"}
+        ]);
+        let loaded = load_rules(&serde_json::to_vec(&old).unwrap());
+        for r in &loaded {
+            let expected = matches!(r.id.as_str(), "seed-control-active" | "legacy-en" | "legacy-he" | "explicit-on");
+            assert_eq!(r.event_over_sound, expected, "{}", r.id);
+        }
+        let explicit = load_rules(r#"[{"id":"seed-control-active","name":"Control room — active","eventOverSound":false},{"id":"seed-control-preemptive","name":"Control room — active"}]"#.as_bytes());
+        assert!(explicit.iter().all(|r| !r.event_over_sound));
+
+        let mut changed = loaded.clone();
+        for r in &mut changed {
+            if r.id == "seed-control-active" {
+                r.event_over_sound = false;
+                r.name = "Another name".into();
+            }
+            if r.id == "mine" {
+                r.event_over_sound = true;
+            }
+        }
+        let back = load_rules(&serde_json::to_vec(&changed).unwrap());
+        for r in &changed {
+            assert_eq!(back.iter().find(|b| b.id == r.id).unwrap().event_over_sound, r.event_over_sound, "{}", r.id);
+        }
+    }
+
+
 
     #[test]
     fn area_match_and_json_roundtrip() {

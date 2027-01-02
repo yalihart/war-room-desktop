@@ -441,8 +441,21 @@ fn handle_draft(
 
 fn select_live_voice(outcome: &mut IngestOutcome, live: bool) {
     let d = &mut outcome.decision;
-    if d.play_sound && d.sequence.is_empty() {
-        d.sound_id = warroom_core::sounds::live_alert_sound(&outcome.alert, &d.sound_id, live);
+    if !d.play_sound || !d.sequence.is_empty() {
+        return;
+    }
+    let Some(fallback) = d.event_over_fallback.take() else {
+        return; // generic clear tone outside rules
+    };
+    let chosen = warroom_core::sounds::live_alert_sound(&outcome.alert, &d.sound_id, live);
+    if chosen == warroom_core::sounds::EVENT_ENDED {
+        d.sound_id = chosen;
+    } else {
+        d.sound_id = fallback;
+        if d.sound_id == warroom_core::SOUND_SILENT {
+            d.play_sound = false;
+            d.muted = true;
+        }
     }
 }
 
@@ -844,7 +857,7 @@ mod tests {
         )
         .unwrap();
         let rules = warroom_core::load_rules(
-            br#"[{"id":"mine","name":"mine","enabled":true,"cityIds":[1],"threatKinds":["redAlert"]}]"#,
+            br#"[{"id":"mine","name":"mine","enabled":true,"cityIds":[1],"threatKinds":["redAlert"],"eventOverSound":true}]"#,
         );
         let settings = EngineSettings {
             silent_exit: false,
@@ -884,6 +897,18 @@ mod tests {
 
     #[test]
     fn live_event_ended_replaces_the_clear_tone_with_the_voice_clip_once() {
+        let mut quiet = event_over_pipeline();
+        quiet.set_settings(EngineSettings {
+            silent_exit: true,
+            all_clear_volume: 0.5,
+            master_volume: 0.8,
+            ..EngineSettings::default()
+        });
+        let raw = r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"quiet","time":100,"instructionType":1,"citiesIds":[1]}}"#;
+        assert_eq!(clear_sound(&mut quiet, raw, true, 1_000).as_deref(), Some("event_ended"));
+        let sim = r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"quiet-sim","time":101,"instructionType":1,"citiesIds":[1]}}"#;
+        assert_eq!(clear_sound(&mut quiet, sim, false, 1_000), None);
+
         for raw in [
             r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"n1","time":100,"instructionType":1,"citiesIds":[1]}}"#,
             r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"n2","time":100,"titleHe":"האירוע הסתיים","cities":["חיפה"]}}"#,
@@ -928,7 +953,14 @@ mod tests {
         assert_eq!(clear_sound(&mut p, nationwide, true, 1_000).as_deref(), Some("event_ended"));
 
         let elsewhere = r#"{"type":"SYSTEM_MESSAGE","data":{"time":300,"instructionType":1,"citiesIds":[2]}}"#;
-        assert_eq!(clear_sound(&mut p, elsewhere, true, 1_000), None);
+        assert_eq!(clear_sound(&mut p, elsewhere, true, 1_000).as_deref(), Some("clear")); // generic tone: this test turned silent_exit off
+        let mut default_clear = event_over_pipeline();
+        default_clear.set_settings(EngineSettings {
+            all_clear_volume: 0.5,
+            master_volume: 0.8,
+            ..EngineSettings::default()
+        });
+        assert_eq!(clear_sound(&mut default_clear, elsewhere, true, 1_000), None);
 
         let mut muted = event_over_pipeline();
         muted.set_settings(EngineSettings {
@@ -1042,7 +1074,8 @@ mod verification {
         let v = serde_json::json!([{
             "id": "mine", "name": "mine", "enabled": true,
             "cityIds": city, "areaCodes": areas,
-            "priority": "high", "popup": true, "focusWindow": true, "playSound": true
+            "priority": "high", "popup": true, "focusWindow": true, "playSound": true,
+            "eventOverSound": true
         }]);
         warroom_core::load_rules(&serde_json::to_vec(&v).unwrap())
     }
@@ -1050,7 +1083,7 @@ mod verification {
     fn audible() -> AppSettings {
         AppSettings {
             muted: false,
-            silent_exit: false,
+            silent_exit: true,
             auto_update: false,
             file_log: false,
             all_clear_volume: 0.5,
@@ -1073,6 +1106,13 @@ mod verification {
         off = warroom_core::load_rules(&serde_json::to_vec(&off_json).unwrap());
         let mut muted = audible();
         muted.muted = true;
+        let migrated_control = {
+            let v = serde_json::json!([
+                {"id":"seed-control-active","name":"Renamed control room","enabled":true,"cityIds":[788,722,566,742],"priority":"critical","popup":true},
+                {"id":"seed-control-preemptive","name":"Control room — preemptive","enabled":true,"cityIds":[788,722,566,742],"priority":"medium","popup":true}
+            ]);
+            warroom_core::load_rules(&serde_json::to_vec(&v).unwrap())
+        };
         let scenarios: Vec<(&str, Vec<PriorityRule>, AppSettings)> = vec![
             ("named-city", rules(&[788, 722, 566, 742], &[]), audible()),
             ("area-only", rules(&[], &[7, 11, 18]), audible()),
@@ -1080,6 +1120,8 @@ mod verification {
             ("nationwide-rule-only", warroom_core::seed_rules(), audible()),
             ("toggle-off", off, audible()),
             ("global-mute", rules(&[788, 722, 566, 742], &[]), muted),
+            ("generic-tone-enabled", rules(&[788, 722, 566, 742], &[]), AppSettings { silent_exit: false, ..audible() }),
+            ("migrated-control-room", migrated_control, audible()),
         ];
         let outdir = PathBuf::from(std::env::var_os("WARROOM_VERIFY_OUT").unwrap());
         std::fs::create_dir_all(&outdir).unwrap();
@@ -1153,10 +1195,11 @@ mod verification {
                 assert!(old.get("eventOverSound").is_none(), "emergency.1 file must not have the new field");
                 let r = loaded.iter().find(|r| r.id == old["id"].as_str().unwrap()).expect("rule lost");
                 let mut new = r.to_value();
-                assert_eq!(new["eventOverSound"], serde_json::json!(true));
+                let expected = r.id == "seed-control-active";
+                assert_eq!(new["eventOverSound"], serde_json::json!(expected), "{}", r.id);
                 new.as_object_mut().unwrap().remove("eventOverSound");
                 assert_eq!(&new, old, "rule changed");
-                println!("rule {} loaded; unchanged except eventOverSound=true", r.id);
+                println!("rule {} ({}) loaded; unchanged except eventOverSound={}", r.id, r.name, expected);
             }
             assert_eq!(settings.feed_source_order, warroom_core::FeedSourceOrder::RelayPrimary);
             assert_eq!(settings.lang, warroom_core::Lang::He);

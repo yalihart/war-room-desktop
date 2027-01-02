@@ -232,6 +232,7 @@ pub fn duplicate(rules: &mut Vec<PriorityRule>, id: &str, suffix: &str, new_id: 
     let i = index_of(rules, id)?;
     let mut copy = rules[i].clone();
     copy.id = new_id.clone();
+    copy.event_over_sound = false;
     copy.locked = false; // a copy of the nationwide rule is an ordinary rule, below the locked ones
     if !is_unnamed(&copy.name) {
         copy.name = format!("{}{}", copy.name.trim_end(), suffix);
@@ -310,7 +311,7 @@ pub fn new_rule(id: String) -> PriorityRule {
         repeat_until_ack: false,
         volume: 1.0,
         announce_cities: false,
-        event_over_sound: true,
+        event_over_sound: false,
     }
 }
 
@@ -804,5 +805,13 @@ mod tests {
             assert!(row_text(&r, &ix, "redalert", Lang::En).sub.starts_with("2 places"));
             assert!(row_text(&r, &ix, "redalert", Lang::He).sub.starts_with("2 מקומות"));
         }
+    }
+    #[test]
+    fn new_and_duplicated_rules_start_with_event_over_sound_off() {
+        assert!(!new_rule("user-1".into()).event_over_sound);
+        let mut rules = warroom_core::seed_rules();
+        assert!(rules.iter().find(|r| r.id == "seed-control-active").unwrap().event_over_sound);
+        let id = duplicate(&mut rules, "seed-control-active", " copy", "user-2".into()).unwrap();
+        assert!(!rules.iter().find(|r| r.id == id).unwrap().event_over_sound);
     }
 }

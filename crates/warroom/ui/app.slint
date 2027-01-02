@@ -2222,6 +2222,54 @@ export component AppWindow inherits Window {
             finish => { root.setup-finish(); }
         }
 
+        // Alert popup stays visible above first-run setup; setup state is preserved underneath.
+        if root.setup-open && root.boot-error == "" && (root.popup-open || root.card-leaving): AlertCard {
+            shown: root.popup-open;
+            x: (parent.width - self.width) / 2;
+            y: Tokens.s4;
+            changed height => { root.card-bottom = self.y + self.height; }
+            changed width => { root.card-w = self.width; }
+            init => { root.card-bottom = self.y + self.height; root.card-w = self.width; }
+            drill: root.popup-drill;
+            state: root.popup-state;
+            kind: root.popup-kind;
+            badge: root.popup-badge;
+            shelter-line: root.popup-shelter-line;
+            headline: root.popup-headline;
+            when-text: root.popup-when;
+            when-a11y: root.popup-when-a11y;
+            todo: root.popup-todo;
+            names: root.popup-names;
+            names-tail: root.popup-names-tail;
+            names-lines: root.popup-names-lines;
+            names-a11y: root.popup-names-a11y;
+            where-text: root.popup-where;
+            where-label: root.popup-where-label;
+            details-label: root.popup-details;
+            details-open <=> root.popup-details-open;
+            stamp-full: root.popup-stamp-full;
+            pager-short: root.popup-pager-short;
+            all-places => { root.card-all-places(); }
+            phase: root.popup-phase;
+            crossfade: root.popup-crossfade;
+            enter-seq: root.popup-enter-seq;
+            threat: root.popup-kicker;
+            shelter-label: L.popup-shelter;
+            drill-label: L.popup-drill;
+            ack-label: root.popup-state == 3 ? L.card-close : L.popup-ack;   // an Event-over card says Close
+            show-label: L.popup-show;
+            auto-text: root.popup-auto-text;
+            index: root.popup-index;
+            count: root.popup-count;
+            pager-text: root.popup-page-label;
+            prev-label: L.popup-prev;
+            next-label: L.popup-next;
+            ack => { root.ack(); }
+            prev => { root.popup-page(-1); }
+            next => { root.popup-page(1); }
+            show-on-map => { root.focus-city(root.popup-place-ids); }
+        }
+
         // ================================================ full-window states
         if root.boot-error != "": Rectangle {
             background: Tokens.bg;

@@ -433,4 +433,89 @@ mod tests {
             assert!(!s.setup_completed, "{label}");
         }
     }
+    #[test]
+    fn alert_during_setup_notifies_with_fresh_defaults_and_is_not_held() {
+        let index = sample_index();
+        // Before Finish: fresh-install defaults apply (not muted, mute_unmatched off, seed_rules active).
+        let settings = AppSettings::default();
+        let rules = seed_rules();
+        assert!(!settings.muted);
+        assert!(!settings.mute_unmatched);
+
+        let eng_settings = settings.engine();
+        let engine = RuleEngine {
+            rules: &rules,
+            settings: &eng_settings,
+        };
+
+        // Regular unmatched city alert plays baseline sound (not held/muted); popup follows rule engine (false).
+        let haifa = index.by_id(200).unwrap().clone();
+        let mut regular = make_alert(ThreatKind::RedAlert, vec![haifa.clone()], false);
+        let d_reg = engine.evaluate(&mut regular);
+        assert!(d_reg.play_sound, "unmatched alert during setup must play baseline sound");
+        assert!(!d_reg.muted);
+        assert!(!d_reg.popup, "popups follow fresh default rules without inventing new popup logic");
+
+        // Nationwide alert matches locked seed-nationwide -> plays sound and opens popup over setup.
+        let mut nationwide = make_alert(ThreatKind::RedAlert, vec![haifa], true);
+        let d_nw = engine.evaluate(&mut nationwide);
+        assert!(d_nw.play_sound);
+        assert!(!d_nw.muted);
+        assert!(d_nw.popup);
+        assert_eq!(d_nw.matched_rule_id.as_deref(), Some(NATIONWIDE_RULE_ID));
+    }
+
+    #[test]
+    fn setup_state_survives_alert_and_finish_applies_saved_rules() {
+        let index = sample_index();
+        let mut settings = AppSettings::default();
+        let mut rules = seed_rules();
+
+        // User is mid-setup with choices in memory.
+        let in_progress = SetupChoice {
+            lang: Lang::He,
+            home_city_id: Some(100),
+            mute_unmatched: true,
+        };
+
+        // An alert arrives during setup and is evaluated against fresh defaults.
+        let haifa = index.by_id(200).unwrap().clone();
+        let raanana = index.by_id(100).unwrap().clone();
+        {
+            let eng_settings = settings.engine();
+            let engine = RuleEngine {
+                rules: &rules,
+                settings: &eng_settings,
+            };
+            let mut mid_alert = make_alert(ThreatKind::RedAlert, vec![haifa.clone()], false);
+            let d = engine.evaluate(&mut mid_alert);
+            assert!(d.play_sound);
+            assert!(!d.muted);
+        }
+
+        // In-progress setup choices are intact; user now clicks Finish.
+        assert_eq!(in_progress.lang, Lang::He);
+        assert_eq!(in_progress.home_city_id, Some(100));
+        assert!(in_progress.mute_unmatched);
+
+        apply_first_run_setup(&mut settings, &mut rules, &in_progress, &index).unwrap();
+        assert!(settings.setup_completed);
+
+        // After Finish, saved rules + mute_unmatched govern subsequent alerts.
+        let eng_after = settings.engine();
+        let engine_after = RuleEngine {
+            rules: &rules,
+            settings: &eng_after,
+        };
+        let mut after_unmatched = make_alert(ThreatKind::RedAlert, vec![haifa], false);
+        let d_unm = engine_after.evaluate(&mut after_unmatched);
+        assert!(!d_unm.play_sound);
+        assert!(d_unm.muted);
+
+        let mut after_home = make_alert(ThreatKind::RedAlert, vec![raanana], false);
+        let d_home = engine_after.evaluate(&mut after_home);
+        assert!(d_home.play_sound);
+        assert!(d_home.popup);
+        assert_eq!(d_home.matched_rule_id.as_deref(), Some(HOME_RED_ALERT_RULE_ID));
+    }
 }

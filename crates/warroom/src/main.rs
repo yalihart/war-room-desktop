@@ -133,14 +133,10 @@ fn run() -> Result<(), String> {
     let runtime = if blocked {
         None
     } else {
-        let mut rt_settings = settings.clone();
-        if first_run {
-            rt_settings.muted = true;
-        }
         let rt = runtime::start(
             cities.clone(),
             rules.clone(),
-            rt_settings,
+            settings.clone(),
             db,
             sounds,
             data.join("logs").join("warroom.log"),

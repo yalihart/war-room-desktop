@@ -293,7 +293,7 @@ export component Toggle inherits Rectangle {
     min-height: note == "" ? 40px : 56px;
     accessible-role: switch;
     accessible-checked: on;
-    accessible-label: label;
+    accessible-label: note == "" ? label : label + ". " + note;
     accessible-action-default => { on = !on; toggled(on); }
     // GridLayout with swapped columns = manual RTL (wrapping text inside FlexboxLayout loops)
     GridLayout {
@@ -347,6 +347,7 @@ export component Toggle inherits Rectangle {
 // Single-line input. Replaces std LineEdit (light-gray box in dark mode).
 export component TextField inherits Rectangle {
     in property <string> placeholder;
+    in property <string> a11y-label: "";
     in-out property <string> text <=> input.text;
     in property <bool> invalid;               // only after a failed save, never on selection
     in property <bool> ltr-content: false;    // numbers, paths: always LTR
@@ -360,6 +361,7 @@ export component TextField inherits Rectangle {
     border-width: 1px;
     border-color: invalid ? Tokens.critical : input.has-focus ? Tokens.accent : Tokens.line-strong;
     accessible-role: text-input;
+    accessible-label: a11y-label;
     accessible-placeholder-text: placeholder;
     forward-focus: input;
     public function focus-input() { input.focus(); }
@@ -552,15 +554,22 @@ export component Select inherits Rectangle {
 export component CityDropdown inherits Rectangle {
     in property <[Hit]> hits;
     in property <string> empty-text;
+    in property <string> a11y-label: "";
+    in property <bool> inline-mode: false;
     in property <length> max-h: 10000px;
     in-out property <int> hi: 0;
     out property <length> full-h: max(1, min(hits.length, 8)) * 40px + 2 * Tokens.s1;
     callback pick(int);
     height: min(full-h, max-h);
-    background: Tokens.raised;
-    border-radius: Tokens.r-m; border-width: 1px; border-color: Tokens.line-strong;
-    drop-shadow-blur: 12px; drop-shadow-color: #00000040; drop-shadow-offset-y: 4px;  // the only shadow in the app
+    background: inline-mode ? Tokens.surface : Tokens.raised;
+    border-radius: inline-mode ? 0px : Tokens.r-m;
+    border-width: inline-mode ? 0px : 1px;
+    border-color: Tokens.line-strong;
+    drop-shadow-blur: inline-mode ? 0px : 12px;
+    drop-shadow-color: #00000040;
+    drop-shadow-offset-y: inline-mode ? 0px : 4px;
     accessible-role: list;
+    accessible-label: a11y-label;
     changed hi => {
         // keep the highlighted row inside the visible part of a capped list
         let top = Tokens.s1 + root.hi * 40px;
@@ -580,7 +589,7 @@ export component CityDropdown inherits Rectangle {
             width: parent.width - 2 * Tokens.s1; height: 40px;
             border-radius: Tokens.r-s;
             background: i == root.hi ? Tokens.accent-soft : transparent;
-            accessible-role: list-item; accessible-label: h.label; accessible-item-selected: i == root.hi;
+            accessible-role: list-item; accessible-label: h.sub == "" ? h.label : h.label + ", " + h.sub; accessible-item-selected: i == root.hi;
             VerticalLayout {
                 padding-left: Tokens.s3; padding-right: Tokens.s3; alignment: center;
                 Text { text: h.label; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; horizontal-alignment: Dir.start; overflow: elide; }

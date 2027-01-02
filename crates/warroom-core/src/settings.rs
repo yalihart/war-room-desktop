@@ -16,6 +16,15 @@ pub struct AppSettings {
     pub lang: Lang,
     #[serde(default)]
     pub muted: bool,
+    /// Mute alerts that do not match any rule. Nationwide alerts still come through.
+    #[serde(default)]
+    pub mute_unmatched: bool,
+    /// Home city ID chosen during first-run setup (SPEC §25.5).
+    #[serde(default)]
+    pub home_city_id: Option<i64>,
+    /// True once first-run setup has completed and saved (SPEC §25.1).
+    #[serde(default)]
+    pub setup_completed: bool,
     #[serde(default = "yes")]
     pub silent_exit: bool,
     #[serde(default = "default_alert_sound")]
@@ -117,6 +126,9 @@ impl Default for AppSettings {
         Self {
             lang: Lang::En,
             muted: false,
+            mute_unmatched: false,
+            home_city_id: None,
+            setup_completed: false,
             silent_exit: true,
             alert_sound: default_alert_sound(),
             baseline_sound: default_baseline_sound(),
@@ -170,6 +182,7 @@ impl AppSettings {
     pub fn engine(&self) -> EngineSettings {
         EngineSettings {
             globally_muted: self.muted,
+            mute_unmatched: self.mute_unmatched,
             alert_sound: self.alert_sound.clone(),
             baseline_sound: self.baseline_sound.clone(),
             all_clear_sound: self.all_clear_sound.clone(),

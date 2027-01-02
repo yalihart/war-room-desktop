@@ -241,6 +241,37 @@ catalog! {
     ("settings.mute", "Mute sounds", "השתקת צלילים"),
     ("settings.mute_note", "The alert card and bringing the window forward still work", "הכרטיס והבאת החלון לקדמה ממשיכים לפעול"),
     ("settings.silent_exit", "Silent when an event ends", "סיום אירוע בשקט"),
+    ("settings.mute_unmatched", "Mute alerts that don't match a rule", "השתקת התרעות שלא תואמות לאף כלל"),
+    ("settings.mute_unmatched_note", "Nationwide alerts will still come through.", "התרעות לכל הארץ ימשיכו להתקבל."),
+    ("setup.step1", "1 of 2", "1 מתוך 2"),
+    ("setup.step2", "2 of 2", "2 מתוך 2"),
+    ("setup.lang.initial", "Choose your language", "בחירת שפה"),
+    ("setup.lang.he", "עברית", "עברית"),
+    ("setup.lang.en", "English", "English"),
+    ("setup.continue", "Continue", "המשך"),
+    ("setup.city.title", "Choose your home city", "בחירת יישוב המגורים"),
+    ("setup.city.label", "Home city", "יישוב המגורים"),
+    ("setup.city.placeholder", "Search in Hebrew or English", "חיפוש בעברית או באנגלית"),
+    ("setup.city.hint", "Type a city, town or village, for example Haifa.", "הקלידו שם של עיר, יישוב או כפר, למשל חיפה."),
+    ("setup.city.loading", "Loading places…", "טוען את רשימת המקומות…"),
+    ("setup.city.results", "Matching places", "מקומות תואמים"),
+    ("setup.city.count", "{n} matching places", "{n} מקומות תואמים"),
+    ("setup.city.count1", "1 matching place", "מקום תואם אחד"),
+    ("setup.city.nomatch", "No place matches \"{q}\". Check the spelling or try English or Hebrew.", "לא נמצא מקום בשם \"{q}\". בדקו את האיות או נסו לחפש בעברית או באנגלית."),
+    ("setup.city.error", "Couldn't load the list of places.", "לא ניתן לטעון את רשימת המקומות."),
+    ("setup.retry", "Retry", "ניסיון נוסף"),
+    ("setup.city.change", "Change", "שינוי"),
+    ("setup.city.changeA11y", "Change home city, {city}", "שינוי יישוב המגורים, {city}"),
+    ("setup.city.chosen", "Selected: {city}", "נבחר: {city}"),
+    ("setup.city.rules", "When you finish, two rules will be created for {city}: early warning and rockets and missiles.", "בסיום ייווצרו שני כללים עבור {city}: התרעה מקדימה וירי רקטות וטילים."),
+    ("setup.mute", "Mute alerts that don't match a rule", "השתקת התרעות שלא תואמות לאף כלל"),
+    ("setup.mute.note", "Nationwide alerts will still come through.", "התרעות לכל הארץ ימשיכו להתקבל."),
+    ("setup.back", "Back", "חזרה"),
+    ("setup.finish", "Finish", "סיום"),
+    ("setup.saving", "Saving…", "שומר…"),
+    ("setup.saveError", "Couldn't save your setup. Your choices are still here. Try again.", "לא ניתן לשמור את ההגדרות. הבחירות שלכם עדיין כאן. נסו שוב."),
+    ("setup.rule.early", "{city} · Early warning", "{city} · התרעה מקדימה"),
+    ("setup.rule.red", "{city} · Rockets and missiles", "{city} · ירי רקטות וטילים"),
     ("settings.alert_vol", "Alert volume", "עוצמת התרעה"),
     ("settings.base_vol", "Baseline volume", "עוצמת בסיס"),
     ("settings.clear_vol", "All-clear volume", "עוצמת סיום"),
@@ -598,6 +629,7 @@ mod tests {
     #[test]
     fn the_word_for_a_place_is_makom_not_city() {
         for key in KEYS {
+            if key.starts_with("setup.") { continue; } // SPEC §25.7 / D293 explicitly uses "home city" / "עיר"
             let (he, en) = (tr(Lang::He, key), tr(Lang::En, key));
             assert!(!he.contains("ערים") && !he.contains("עיר"), "{key}: {he}");
             assert!(!en.to_lowercase().contains("cities") && !en.to_lowercase().contains(" city"), "{key}: {en}");
@@ -630,7 +662,7 @@ mod tests {
             assert_ne!(he, *key, "missing he {key}");
             assert!(!en.is_empty() && !he.is_empty(), "{key}");
             // Language names stay in their own language in both UIs.
-            if !matches!(*key, "settings.lang_en" | "settings.lang_he") {
+            if !matches!(*key, "settings.lang_en" | "settings.lang_he" | "setup.lang.en" | "setup.lang.he") {
                 assert_ne!(en, he, "identical copy {key}");
             }
         }

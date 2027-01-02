@@ -3,6 +3,7 @@ import { Tokens, Os, Dir } from "tokens.slint";
 import { WsLogPanel, WsRow } from "wslog.slint";
 import { NewsWindow, NewsRow } from "news.slint";
 import { WallWindow } from "wall.slint";
+import { SetupOverlay } from "setup.slint";
 export { NewsWindow, NewsRow, WallWindow, MapMark, MapLegendItem }
 
 // A news source in Settings.
@@ -222,6 +223,26 @@ export global L {
     in-out property <string> settings-mute: "";
     in-out property <string> settings-mute_note: "";
     in-out property <string> settings-silent_exit: "";
+    in-out property <string> settings-mute_unmatched: "";
+    in-out property <string> settings-mute_unmatched_note: "";
+    in-out property <string> setup-step1: "";
+    in-out property <string> setup-step2: "";
+    in-out property <string> setup-lang-title: "";
+    in-out property <string> setup-continue: "";
+    in-out property <string> setup-city-title: "";
+    in-out property <string> setup-city-label: "";
+    in-out property <string> setup-city-placeholder: "";
+    in-out property <string> setup-city-hint: "";
+    in-out property <string> setup-city-loading: "";
+    in-out property <string> setup-city-results: "";
+    in-out property <string> setup-city-error: "";
+    in-out property <string> setup-retry: "";
+    in-out property <string> setup-city-change: "";
+    in-out property <string> setup-mute: "";
+    in-out property <string> setup-mute-note: "";
+    in-out property <string> setup-back: "";
+    in-out property <string> setup-finish: "";
+    in-out property <string> setup-saving: "";
     in-out property <string> settings-title: "";
     in-out property <string> settings-sound: "";
     in-out property <string> settings-alert_sound: "";
@@ -758,6 +779,35 @@ export component AppWindow inherits Window {
     in-out property <int> set-source-order: 0;
     in-out property <bool> set-muted: false;
     in-out property <bool> set-silent-exit: true;
+    in-out property <bool> set-mute-unmatched: false;
+    // First-run setup (SPEC §25)
+    in-out property <bool> setup-open: false;
+    in-out property <int> setup-step: 0;
+    in-out property <int> setup-lang: 0;
+    in-out property <bool> setup-lang-picked: false;
+    in-out property <string> setup-query: "";
+    in-out property <bool> setup-query-empty: true;
+    in-out property <[Hit]> setup-hits;
+    in-out property <int> setup-hi: 0;
+    in-out property <int> setup-chosen-id: -1;
+    in-out property <string> setup-chosen-name: "";
+    in-out property <string> setup-chosen-sub: "";
+    in-out property <string> setup-chosen-change-a11y: "";
+    in-out property <string> setup-rules-preview: "";
+    in-out property <string> setup-nomatch-text: "";
+    in-out property <bool> setup-catalog-loading: false;
+    in-out property <bool> setup-catalog-error: false;
+    in-out property <bool> setup-mute-unmatched: false;
+    in-out property <bool> setup-saving: false;
+    in-out property <string> setup-save-error: "";
+    callback setup-pick-lang(int);
+    callback setup-next();
+    callback setup-back();
+    callback setup-search(string);
+    callback setup-pick-city(int);
+    callback setup-clear-city();
+    callback setup-retry-catalog();
+    callback setup-finish();
     in-out property <bool> set-log: true;
     in-out property <bool> set-log-cities: true;
     in-out property <float> set-alert-vol: 100;
@@ -934,6 +984,7 @@ export component AppWindow inherits Window {
         height: 100%;
 
         key-pressed(e) => {
+            if (root.setup-open) { return e.text == Key.Escape ? accept : reject; }
             if (e.text == Key.Escape) { root.shortcut("esc"); return accept; }
             if (e.text == Key.F11 && !Os.mac) { root.toggle-fullscreen(); return accept; }
             if (Os.mac && e.modifiers.control && e.modifiers.meta && e.text.to-lowercase() == "f") { root.toggle-fullscreen(); return accept; }
@@ -1662,6 +1713,7 @@ export component AppWindow inherits Window {
                         Group {
                             title: L.settings-sound;
                             Toggle { label: L.settings-mute; note: L.settings-mute_note; on <=> root.set-muted; toggled(v) => { root.muted = v; root.apply-settings(); } }
+                            Toggle { label: L.settings-mute_unmatched; note: L.settings-mute_unmatched_note; on <=> root.set-mute-unmatched; toggled(_) => { root.apply-settings(); } }
                             Label { text: L.settings-alert_sound; }
                             Note { text: L.settings-alert_sound_note; }
                             FlexboxLayout {
@@ -2119,6 +2171,55 @@ export component AppWindow inherits Window {
                 export => { root.wslog-export(); }
                 close => { root.wslog-close(); }
             }
+        }
+
+        // ================================================ first-run setup (SPEC §25)
+        if root.setup-open && root.boot-error == "": setup-overlay := SetupOverlay {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            step <=> root.setup-step;
+            lang <=> root.setup-lang;
+            lang-picked <=> root.setup-lang-picked;
+            query <=> root.setup-query;
+            query-empty <=> root.setup-query-empty;
+            hits: root.setup-hits;
+            hi <=> root.setup-hi;
+            chosen-id <=> root.setup-chosen-id;
+            chosen-name: root.setup-chosen-name;
+            chosen-sub: root.setup-chosen-sub;
+            chosen-change-a11y: root.setup-chosen-change-a11y;
+            rules-preview: root.setup-rules-preview;
+            nomatch-text: root.setup-nomatch-text;
+            catalog-loading: root.setup-catalog-loading;
+            catalog-error: root.setup-catalog-error;
+            mute-unmatched <=> root.setup-mute-unmatched;
+            saving: root.setup-saving;
+            save-error: root.setup-save-error;
+            l-step1: L.setup-step1;
+            l-step2: L.setup-step2;
+            l-lang-title: L.setup-lang-title;
+            l-continue: L.setup-continue;
+            l-city-title: L.setup-city-title;
+            l-city-label: L.setup-city-label;
+            l-city-placeholder: L.setup-city-placeholder;
+            l-city-hint: L.setup-city-hint;
+            l-city-loading: L.setup-city-loading;
+            l-city-results: L.setup-city-results;
+            l-city-error: L.setup-city-error;
+            l-retry: L.setup-retry;
+            l-city-change: L.setup-city-change;
+            l-mute: L.setup-mute;
+            l-mute-note: L.setup-mute-note;
+            l-back: L.setup-back;
+            l-finish: L.setup-finish;
+            l-saving: L.setup-saving;
+            pick-lang(v) => { root.setup-pick-lang(v); }
+            go-next => { root.setup-next(); }
+            go-back => { root.setup-back(); }
+            search-changed(q) => { root.setup-search(q); }
+            pick-city(id) => { root.setup-pick-city(id); }
+            clear-city => { root.setup-clear-city(); }
+            retry-catalog => { root.setup-retry-catalog(); }
+            finish => { root.setup-finish(); }
         }
 
         // ================================================ full-window states

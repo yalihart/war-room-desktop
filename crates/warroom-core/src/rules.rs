@@ -41,6 +41,7 @@ pub struct AlertDecision {
 #[derive(Clone, Debug)]
 pub struct EngineSettings {
     pub globally_muted: bool,
+    pub mute_unmatched: bool,
     pub alert_sound: String,
     pub baseline_sound: String,
     pub all_clear_sound: String,
@@ -55,6 +56,7 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             globally_muted: false,
+            mute_unmatched: false,
             alert_sound: "redalert".into(),
             baseline_sound: "message".into(),
             all_clear_sound: "event_ended".into(),
@@ -651,6 +653,9 @@ impl<'a> RuleEngine<'a> {
         if alert.threat != ThreatKind::NonConventional {
             return d;
         }
+        let silent_unmatched =
+            d.matched_rule_id.is_none() && self.settings.mute_unmatched && !alert.is_nationwide;
+        let muted = self.settings.globally_muted || silent_unmatched;
         let needs_loud = d.sound_id == self.settings.baseline_sound
             || d.sound_id == SOUND_SILENT
             || !d.play_sound
@@ -660,7 +665,7 @@ impl<'a> RuleEngine<'a> {
             priority: AlertPriority::Critical,
             popup: true,
             focus_window: true,
-            play_sound: !self.settings.globally_muted,
+            play_sound: !muted,
             sound_id: if needs_loud {
                 self.settings.alert_sound.clone()
             } else {
@@ -671,7 +676,7 @@ impl<'a> RuleEngine<'a> {
             } else {
                 d.volume
             },
-            muted: self.settings.globally_muted,
+            muted,
             announce_cities: d.announce_cities,
             announce_city_ids: d.announce_city_ids,
             matched_rule_id: d.matched_rule_id,
@@ -733,14 +738,16 @@ impl<'a> RuleEngine<'a> {
 
         alert.priority = AlertPriority::Low;
         alert.matched_rule_id = None;
+        let mute_unmatched = self.settings.mute_unmatched && !alert.is_nationwide;
+        let muted = self.settings.globally_muted || mute_unmatched;
         AlertDecision {
             priority: AlertPriority::Low,
             popup: false,
             focus_window: false,
-            play_sound: !self.settings.globally_muted,
+            play_sound: !muted,
             sound_id: self.settings.baseline_sound.clone(),
             volume: self.settings.baseline_volume * self.settings.master_volume,
-            muted: self.settings.globally_muted,
+            muted,
             announce_cities: false,
             announce_city_ids: None,
             matched_rule_id: None,

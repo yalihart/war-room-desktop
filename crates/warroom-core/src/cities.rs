@@ -61,9 +61,18 @@ impl Area {
     }
 }
 
+#[derive(Clone, Debug)]
+struct NormKeys {
+    he: String,
+    en: String,
+    he_compact: String,
+    en_compact: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CityIndex {
     by_he: HashMap<String, usize>,
+    norm_keys: Vec<NormKeys>,
     by_id: HashMap<i64, usize>,
     cities: Vec<City>,
     areas: Vec<Area>,
@@ -238,20 +247,39 @@ impl CityIndex {
         if q.is_empty() || limit == 0 {
             return Vec::new();
         }
+        let q_compact = compact(&q);
         let mut hits: Vec<(u8, std::cmp::Reverse<usize>, usize, usize, &City)> = self
             .cities
             .iter()
             .enumerate()
             .filter_map(|(order, c)| {
-                let rank = if c.id.to_string() == q {
-                    Some(0)
+                let keys = self.norm_keys.get(order);
+                let (rank, len) = if c.id.to_string() == q {
+                    (0u8, name_len(&[c.he.as_str(), c.en.as_str()], &q))
+                } else if let Some(k) = keys {
+                    if let Some(r) = best_rank_norm(&[k.he.as_str(), k.en.as_str()], &q) {
+                        (r, name_len_norm(&[k.he.as_str(), k.en.as_str()], &q))
+                    } else if !q_compact.is_empty()
+                        && (k.he_compact.contains(&q_compact) || k.en_compact.contains(&q_compact))
+                    {
+                        let len = [k.he_compact.as_str(), k.en_compact.as_str()]
+                            .iter()
+                            .filter(|n| n.contains(&q_compact))
+                            .map(|n| n.chars().count())
+                            .min()
+                            .unwrap_or(usize::MAX);
+                        (4u8, len)
+                    } else {
+                        return None;
+                    }
                 } else {
-                    best_rank(&[c.he.as_str(), c.en.as_str()], &q)
-                }?;
+                    let r = best_rank(&[c.he.as_str(), c.en.as_str()], &q)?;
+                    (r, name_len(&[c.he.as_str(), c.en.as_str()], &q))
+                };
                 Some((
                     rank,
                     std::cmp::Reverse(self.family.get(order).copied().unwrap_or(1)),
-                    name_len(&[c.he.as_str(), c.en.as_str()], &q),
+                    len,
                     order,
                     c,
                 ))
@@ -312,21 +340,57 @@ impl CityIndex {
             *counts.entry(family_key(city)).or_insert(0) += 1;
         }
         index.family = index.cities.iter().map(|c| counts[&family_key(c)]).collect();
+        index.norm_keys = index
+            .cities
+            .iter()
+            .map(|c| {
+                let he = normalize(&c.he);
+                let en = normalize(&c.en);
+                let he_compact = compact(&he);
+                let en_compact = compact(&en);
+                NormKeys {
+                    he,
+                    en,
+                    he_compact,
+                    en_compact,
+                }
+            })
+            .collect();
         Ok(index)
     }
 }
 
 
-/// Lowercase, treat dashes and runs of spaces as one space, drop quote marks
-/// so that Hebrew gershayim and apostrophes do not break a match.
-fn normalize(text: &str) -> String {
+/// Lowercase, strip Hebrew niqqud/cantillation and Latin combining marks,
+/// fold Hebrew final letters to their medial forms, treat hyphens/dashes/maqaf/
+/// underscores and whitespace as a single space, and drop quote marks so that
+/// Hebrew gershayim and apostrophes do not break a match (SPEC §25.4).
+pub(crate) fn normalize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut gap = true;
     for ch in text.trim().chars() {
         if matches!(ch, '\'' | '"' | '\u{2019}' | '\u{05F3}' | '\u{05F4}') {
             continue;
         }
-        if ch.is_whitespace() || matches!(ch, '-' | '\u{2013}' | '\u{2014}') {
+        // Strip Hebrew cantillation & niqqud (U+0591..=U+05C7) except maqaf (U+05BE),
+        // and Latin combining diacritics (U+0300..=U+036F).
+        if (matches!(ch, '\u{0591}'..='\u{05C7}') && ch != '\u{05BE}')
+            || matches!(ch, '\u{0300}'..='\u{036F}')
+        {
+            continue;
+        }
+        if ch.is_whitespace()
+            || matches!(
+                ch,
+                '-' | '_'
+                    | '\u{05BE}'
+                    | '\u{2010}'
+                    | '\u{2011}'
+                    | '\u{2012}'
+                    | '\u{2013}'
+                    | '\u{2014}'
+            )
+        {
             if !gap {
                 out.push(' ');
                 gap = true;
@@ -334,12 +398,56 @@ fn normalize(text: &str) -> String {
             continue;
         }
         gap = false;
-        out.extend(ch.to_lowercase());
+        let folded = match ch {
+            '\u{05DA}' => '\u{05DB}', // ך -> כ
+            '\u{05DD}' => '\u{05DE}', // ם -> מ
+            '\u{05DF}' => '\u{05E0}', // ן -> נ
+            '\u{05E3}' => '\u{05E4}', // ף -> פ
+            '\u{05E5}' => '\u{05E6}', // ץ -> צ
+            other => other,
+        };
+        out.extend(folded.to_lowercase());
     }
     while out.ends_with(' ') {
         out.pop();
     }
     out
+}
+
+fn compact(normalized: &str) -> String {
+    normalized.chars().filter(|&c| c != ' ').collect()
+}
+
+fn rank_norm(n: &str, q: &str) -> Option<u8> {
+    if n.is_empty() {
+        return None;
+    }
+    if n == q || n.split(' ').next() == Some(q) {
+        return Some(0);
+    }
+    if n.starts_with(q) {
+        return Some(1);
+    }
+    if n.split(' ').skip(1).any(|word| word.starts_with(q)) || n.contains(&format!(" {q}")) {
+        return Some(2);
+    }
+    if n.contains(q) {
+        return Some(3);
+    }
+    None
+}
+
+fn best_rank_norm(names: &[&str], q: &str) -> Option<u8> {
+    names.iter().filter_map(|n| rank_norm(n, q)).min()
+}
+
+fn name_len_norm(names: &[&str], q: &str) -> usize {
+    names
+        .iter()
+        .filter(|n| rank_norm(n, q).is_some())
+        .map(|n| n.chars().count())
+        .min()
+        .unwrap_or(usize::MAX)
 }
 
 /// 0 = the name's first word is exactly the query ("Haifa" in "Haifa - Bay"),

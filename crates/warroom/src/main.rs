@@ -23,6 +23,7 @@ mod rules_ctl;
 mod rules_ui;
 mod runtime;
 mod safety;
+mod setup_ui;
 mod updater_ui;
 mod sidebar;
 mod motion;
@@ -79,7 +80,15 @@ fn run() -> Result<(), String> {
     };
     // A staged update is swapped in (and started) before anything else opens; a bad one is rolled back.
     let early = updater_ui::early(&data);
-    let settings = load_settings(&data);
+    // Detect a new install BEFORE reading/writing settings, rules, or opening history.db (SPEC §25.1).
+    let first_run = warroom_core::is_first_run(&data);
+    if first_run {
+        let _ = warroom_core::mark_setup_pending(&data);
+    }
+    let mut settings = load_settings(&data);
+    if first_run {
+        settings.lang = warroom_core::os_default_lang();
+    }
     let mut rules = load_rules(&data);
     let audit = AuditLog::open();
 
@@ -124,10 +133,14 @@ fn run() -> Result<(), String> {
     let runtime = if blocked {
         None
     } else {
+        let mut rt_settings = settings.clone();
+        if first_run {
+            rt_settings.muted = true;
+        }
         let rt = runtime::start(
             cities.clone(),
             rules.clone(),
-            settings.clone(),
+            rt_settings,
             db,
             sounds,
             data.join("logs").join("warroom.log"),
@@ -162,6 +175,7 @@ fn run() -> Result<(), String> {
     ui.set_muted(settings.muted);
     ui.set_set_muted(settings.muted);
     ui.set_set_silent_exit(settings.silent_exit);
+    ui.set_set_mute_unmatched(settings.mute_unmatched);
     ui.set_set_log(settings.file_log);
     ui.set_set_log_cities(settings.log_cities);
     ui.set_set_alert_vol(pct(settings.alert_volume));
@@ -199,6 +213,17 @@ fn run() -> Result<(), String> {
     let rules_ctl = rules_ctl::RulesCtl::new(&ui, cmd.clone(), rules_ui.clone(), settings_ui.clone(), lang.clone(), cities_ui.clone(), data.clone());
     rules_ctl.wire(&ui);
     rules_ctl.initial();
+    let _setup_timer = setup_ui::wire(
+        &ui,
+        first_run && !blocked,
+        cities_ui.clone(),
+        rules_ui.clone(),
+        settings_ui.clone(),
+        lang.clone(),
+        cmd.clone(),
+        rules_ctl.clone(),
+        data.clone(),
+    );
 
     wire(
         &ui,
@@ -2624,6 +2649,7 @@ fn wire(
         s.lang = if ui.get_set_lang() == 1 { Lang::He } else { Lang::En };
         s.muted = ui.get_set_muted();
         s.silent_exit = ui.get_set_silent_exit();
+        s.mute_unmatched = ui.get_set_mute_unmatched();
         s.file_log = ui.get_set_log();
         s.log_cities = ui.get_set_log_cities();
         s.alert_volume = parse_pct(ui.get_set_alert_vol());

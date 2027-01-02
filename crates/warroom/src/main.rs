@@ -35,6 +35,7 @@ mod news;
 mod ops;
 mod wslog_ui;
 mod windowing;
+mod awake;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -79,8 +80,13 @@ fn run() -> Result<(), String> {
     };
     // A staged update is swapped in (and started) before anything else opens; a bad one is rolled back.
     let early = updater_ui::early(&data);
+    // One-time move of the old default sounds to the voice clips (settings and the seed rules), before either is used.
+    let default_sounds_pending = migrate_default_sounds(&data);
     let settings = load_settings(&data);
     let mut rules = load_rules(&data);
+    if default_sounds_pending && warroom_core::migrate_seed_default_sounds(&mut rules) > 0 {
+        let _ = safety::write_atomic(&data.join("rules.json"), &rules_ui::file_bytes(&rules));
+    }
     let audit = AuditLog::open();
 
     let cities_hash = assets::sha256_hex(assets::CITIES_JSON);
@@ -1690,6 +1696,27 @@ fn wire_ops(ui: &AppWindow, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell
             ui.set_rulesfile_msg(e.into());
         }
     });
+    // Keep screen awake: the saved choice is applied at start, and every change is saved and applied at once.
+    {
+        let on = settings.borrow().keep_awake;
+        ui.set_set_keep_awake(on);
+        if on {
+            let note = awake_note(awake::set(true), *lang.borrow());
+            ui.set_keep_awake_status(note.into());
+        }
+    }
+    let (weak, st, dir, lg) = (ui.as_weak(), settings.clone(), data.clone(), lang.clone());
+    ui.on_set_keep_awake_toggled(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let on = ui.get_set_keep_awake();
+        {
+            let mut s = st.borrow_mut();
+            s.keep_awake = on;
+            save_settings(&dir, &s);
+        }
+        let note = awake_note(awake::set(on), *lg.borrow());
+        ui.set_keep_awake_status(note.into());
+    });
     let (st, dir) = (settings.clone(), data.clone());
     ui.on_set_selftest(move |i| {
         let mut s = st.borrow_mut();
@@ -2706,6 +2733,7 @@ fn wire(
         }
     });
     ui.on_quit(|| {
+        awake::release();
         tray::remove();
         std::process::exit(0)
     });
@@ -3146,6 +3174,29 @@ fn unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One-time move of the old default sounds to the voice clips. Returns whether it was still pending, so the
+/// caller moves the seed rules' own sounds too. The marker (defaultSoundsMigrated in settings.json) is written
+/// even for a fresh install, so a user who later picks an old default sound on purpose keeps it.
+fn migrate_default_sounds(data: &Path) -> bool {
+    let path = data.join("settings.json");
+    let bytes = safety::read_json(&path);
+    if bytes.is_none() {
+        if !path.exists() {
+            save_settings(data, &AppSettings::default());
+        }
+        // No settings file, but saved rules from before: those seed rules still get the one-time move.
+        return data.join("rules.json").exists();
+    }
+    if !AppSettings::default_sounds_pending(bytes.as_deref()) {
+        return false;
+    }
+    // migrate also writes the marker (and does the older migrations).
+    if let Some(clean) = bytes.as_deref().and_then(AppSettings::migrate) {
+        let _ = safety::write_atomic(&path, &clean);
+    }
+    true
+}
+
 fn load_settings(data: &Path) -> AppSettings {
     let path = data.join("settings.json");
     // (a file cut by a crash mid-save reads back from the copy kept beside it)
@@ -3167,6 +3218,15 @@ fn load_rules(data: &Path) -> Vec<PriorityRule> {
     match safety::read_json(&data.join("rules.json")) {
         Some(b) => warroom_core::load_rules(&b),
         None => warroom_core::seed_rules(),
+    }
+}
+
+/// The note under "Keep screen awake" when the system could not do all or any of it ("" when it did, or when off).
+fn awake_note(outcome: awake::Outcome, lang: Lang) -> String {
+    match outcome {
+        awake::Outcome::Held => String::new(),
+        awake::Outcome::Partial(_) => tr(lang, "settings.keep_awake_partial"),
+        awake::Outcome::Failed(_) => tr(lang, "settings.keep_awake_failed"),
     }
 }
 

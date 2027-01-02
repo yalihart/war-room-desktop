@@ -137,6 +137,19 @@ mod tests {
     }
 
     #[test]
+    fn emergency_and_older_builds_see_0_1_1_as_newer_and_0_1_1_does_not_see_itself() {
+        assert!(v("0.1.1").is_newer_than(&v("0.1.1-emergency.4")));
+        assert!(v("0.1.1").is_newer_than(&v("0.1.1-emergency.1")));
+        assert!(v("0.1.1").is_newer_than(&v("0.1.0")));
+        assert!(!v("0.1.1").is_newer_than(&v("0.1.1")));
+        assert!(!v("0.1.1-emergency.4").is_newer_than(&v("0.1.1")));
+        assert!(v("0.1.1-emergency.4").is_newer_than(&v("0.1.1-emergency.3")));
+        assert!(v("0.1.1-emergency.10").is_newer_than(&v("0.1.1-emergency.4")));
+        assert!(!v("0.1.0").is_newer_than(&v("0.1.1-emergency.4")));
+        assert!(v("v0.1.1").is_newer_than(&v("0.1.1-emergency.4")));
+    }
+
+    #[test]
     fn build_metadata_does_not_change_the_order() {
         assert_eq!(v("1.0.0+a").cmp(&v("1.0.0+b")), Ordering::Equal);
     }

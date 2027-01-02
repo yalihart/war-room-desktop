@@ -640,4 +640,24 @@ mod tests {
         assert!(check_integrity(&exe, b"binary").is_ok());
         let _ = fs::remove_dir_all(&d);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_write_permission_leaves_the_current_install_working() {
+        let d = tmp("noperm");
+        let exe = d.join("warroom");
+        fs::write(&exe, b"old").unwrap();
+        let l = Layout::new(d.join("updates"));
+        let staged = l.staged_root().join("2.0.0");
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("warroom"), b"new").unwrap();
+        write_json(&l.staged_json(), &serde_json::json!({"version":"2.0.0","rel":"warroom"})).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+        let r = apply(&l, &exe, &v("1.0.0"), 1);
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(r, Applied::Failed);
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&d);
+    }
 }

@@ -55,8 +55,8 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             globally_muted: false,
-            alert_sound: "redalert".into(),
-            baseline_sound: "message".into(),
+            alert_sound: "threat0".into(),
+            baseline_sound: "early_warning".into(),
             all_clear_sound: "event_ended".into(),
             silent_exit: true,
             alert_volume: 1.0,
@@ -74,10 +74,10 @@ impl EngineSettings {
         self.all_clear_volume = clamp01(self.all_clear_volume);
         self.master_volume = clamp01(self.master_volume);
         if self.alert_sound.is_empty() {
-            self.alert_sound = "redalert".into();
+            self.alert_sound = "threat0".into();
         }
         if self.baseline_sound.is_empty() {
-            self.baseline_sound = "message".into();
+            self.baseline_sound = "early_warning".into();
         }
         if self.all_clear_sound.is_empty() {
             self.all_clear_sound = "event_ended".into();
@@ -468,7 +468,7 @@ fn starter_rules() -> Vec<PriorityRule> {
             popup: true,
             focus_window: true,
             play_sound: true,
-            sound_asset: Some("redalert3".into()),
+            sound_asset: Some("threat0".into()),
             sound_repeat: 1,
             sound_pause_s: 0,
             then_sounds: Vec::new(),
@@ -491,7 +491,7 @@ fn starter_rules() -> Vec<PriorityRule> {
             popup: true,
             focus_window: false,
             play_sound: true,
-            sound_asset: Some("warning".into()),
+            sound_asset: Some("early_warning".into()),
             sound_repeat: 1,
             sound_pause_s: 0,
             then_sounds: Vec::new(),
@@ -544,6 +544,24 @@ pub fn migrate_rule_cities(rules: &mut [PriorityRule], index: &crate::cities::Ci
             }
         }
         rule.city_ids = next;
+    }
+    changed
+}
+
+/// One-time move of the seed rules' own sounds to the new default voice clips: the active control-room rule
+/// from "redalert3" to the "אזעקה" voice ("threat0"), and the preemptive control-room rule from "warning" to the
+/// "התרעה מקדימה" voice ("early_warning"). Only a seed rule whose sound is still its original seed value changes;
+/// a seed rule the user gave another sound, and every user-created rule, stays as it is. Returns how many changed.
+pub fn migrate_seed_default_sounds(rules: &mut [PriorityRule]) -> usize {
+    let mut changed = 0;
+    for rule in rules {
+        let new = match (rule.id.as_str(), rule.sound_asset.as_deref()) {
+            ("seed-control-active", Some("redalert3")) => "threat0",
+            ("seed-control-preemptive", Some("warning")) => "early_warning",
+            _ => continue,
+        };
+        rule.sound_asset = Some(new.into());
+        changed += 1;
     }
     changed
 }
@@ -920,7 +938,7 @@ mod tests {
         assert_eq!(d.priority, AlertPriority::Low);
         assert!(!d.popup && !d.focus_window);
         assert!(d.play_sound);
-        assert_eq!(d.sound_id, "message");
+        assert_eq!(d.sound_id, "early_warning");
         assert!((d.volume - 0.5).abs() < f32::EPSILON);
     }
 
@@ -952,7 +970,7 @@ mod tests {
         let d = engine.evaluate(&mut a);
         assert_eq!(d.priority, AlertPriority::Critical);
         assert!(d.popup && d.focus_window && d.play_sound);
-        assert_eq!(d.sound_id, "redalert");
+        assert_eq!(d.sound_id, "threat0");
     }
 
     #[test]
@@ -985,7 +1003,7 @@ mod tests {
         };
         let mut a = alert(ThreatKind::RedAlert, vec![city(1, 1)], true, false);
         let d = engine.evaluate(&mut a);
-        assert_eq!(d.sound_id, "message");
+        assert_eq!(d.sound_id, "early_warning");
         assert!(!d.popup);
     }
 
@@ -1332,7 +1350,7 @@ mod tests {
         );
         let d = engine.evaluate(&mut a);
         assert_eq!(d.matched_rule_id.as_deref(), Some("area"));
-        assert_eq!(d.sound_id, "redalert");
+        assert_eq!(d.sound_id, "threat0");
         assert!((d.volume - 1.0).abs() < f32::EPSILON);
     }
 
@@ -1402,7 +1420,7 @@ mod tests {
         let mut a = alert(ThreatKind::RedAlert, vec![city(1, 1)], false, false);
         let d = engine.evaluate(&mut a);
         assert_eq!(d.sound_id, "redalert3");
-        assert_eq!(d.sequence.iter().map(|p| (p.sound_id.as_str(), p.repeat, p.pause_s)).collect::<Vec<_>>(), [("redalert3", 3, 2), ("redalert", MAX_REPEAT, MAX_PAUSE_S), ("warning", 1, 0)]);
+        assert_eq!(d.sequence.iter().map(|p| (p.sound_id.as_str(), p.repeat, p.pause_s)).collect::<Vec<_>>(), [("redalert3", 3, 2), ("threat0", MAX_REPEAT, MAX_PAUSE_S), ("warning", 1, 0)]);
     }
 
     #[test]
@@ -1425,5 +1443,39 @@ mod tests {
         rule.enforce_exclusive_places(true);
         assert!(rule.city_ids.is_empty());
         assert_eq!(rule.area_codes, vec![7]);
+    }
+
+    #[test]
+    fn seed_rules_start_with_the_voice_defaults() {
+        let seeds = seed_rules();
+        let sound = |id: &str| seeds.iter().find(|r| r.id == id).unwrap().sound_asset.clone();
+        assert_eq!(sound("seed-control-active").as_deref(), Some("threat0"));
+        assert_eq!(sound("seed-control-preemptive").as_deref(), Some("early_warning"));
+        assert_eq!(sound(NATIONWIDE_RULE_ID), None, "the nationwide rule uses the Settings alert sound");
+    }
+
+    #[test]
+    fn seed_rules_still_on_their_original_sound_move_to_the_voice_defaults_and_others_stay() {
+        let mut rules = seed_rules();
+        rules.iter_mut().find(|r| r.id == "seed-control-active").unwrap().sound_asset = Some("redalert3".into());
+        rules.iter_mut().find(|r| r.id == "seed-control-preemptive").unwrap().sound_asset = Some("warning".into());
+        let mut user = rules.iter().find(|r| r.id == "seed-control-active").unwrap().clone();
+        user.id = "my-rule".into();
+        user.sound_asset = Some("redalert3".into());
+        rules.push(user);
+        assert_eq!(migrate_seed_default_sounds(&mut rules), 2);
+        let sound = |id: &str| rules.iter().find(|r| r.id == id).unwrap().sound_asset.clone();
+        assert_eq!(sound("seed-control-active").as_deref(), Some("threat0"));
+        assert_eq!(sound("seed-control-preemptive").as_deref(), Some("early_warning"));
+        assert_eq!(sound("my-rule").as_deref(), Some("redalert3"), "a user-created rule is untouched");
+        assert_eq!(migrate_seed_default_sounds(&mut rules), 0, "running it again changes nothing");
+
+        // A seed rule the user gave another sound keeps it.
+        let mut rules = seed_rules();
+        rules.iter_mut().find(|r| r.id == "seed-control-active").unwrap().sound_asset = Some("bell".into());
+        rules.iter_mut().find(|r| r.id == "seed-control-preemptive").unwrap().sound_asset = None;
+        assert_eq!(migrate_seed_default_sounds(&mut rules), 0);
+        assert_eq!(rules.iter().find(|r| r.id == "seed-control-active").unwrap().sound_asset.as_deref(), Some("bell"));
+        assert_eq!(rules.iter().find(|r| r.id == "seed-control-preemptive").unwrap().sound_asset, None);
     }
 }

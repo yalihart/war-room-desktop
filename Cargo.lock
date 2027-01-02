@@ -5813,6 +5813,7 @@ dependencies = [
  "warroom-security",
  "warroom-update",
  "windows",
+ "zbus",
 ]
 
 [[package]]

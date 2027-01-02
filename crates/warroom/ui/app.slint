@@ -178,6 +178,8 @@ export global L {
     in-out property <string> settings-wall_stop: "";
     in-out property <string> settings-wall_note: "";
     in-out property <string> settings-close_note: "";
+    in-out property <string> settings-keep_awake: "";
+    in-out property <string> settings-keep_awake_note: "";
     in-out property <string> settings-quit: "";
     in-out property <string> rules-step_plays: "";
     in-out property <string> rules-step_wait: "";
@@ -609,6 +611,9 @@ export component AppWindow inherits Window {
     // Startup, self-test, rules file
     in-out property <bool> set-autostart: false;
     in-out property <bool> set-start-min: false;
+    in-out property <bool> set-keep-awake: false;
+    in-out property <string> keep-awake-status: "";   // a note when the system could not keep the screen awake
+    callback set-keep-awake-toggled();
     in-out property <int> selftest-idx: 0;           // 0 off, then selftest-hours
     in-out property <[string]> selftest-hours: ["06:00", "07:00", "08:00", "09:00", "12:00", "18:00", "20:00"];
     in-out property <string> selftest-line: "";      // the last result, in Settings
@@ -1828,6 +1833,8 @@ export component AppWindow inherits Window {
                                 flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;
                                 Button { kind: 1; label: root.wall-window-open ? L.wall-close : L.wall-open; clicked => { root.toggle-wall-window(); } }
                             }
+                            Toggle { label: L.settings-keep_awake; note: L.settings-keep_awake_note; on <=> root.set-keep-awake; toggled(v) => { root.set-keep-awake-toggled(); } }
+                            if root.keep-awake-status != "": Note { text: root.keep-awake-status; }
                             Note { text: L.settings-close_note; }
                             FlexboxLayout {
                                 flex-direction: Dir.row; flex-wrap: wrap; spacing: Tokens.s3;

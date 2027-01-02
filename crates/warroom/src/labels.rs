@@ -166,6 +166,8 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
     l.set_settings_wall_start(tr(lang, "settings.wall_start").into());
     l.set_settings_wall_stop(tr(lang, "settings.wall_stop").into());
     l.set_settings_wall_note(tr(lang, "settings.wall_note").into());
+    l.set_settings_keep_awake(tr(lang, "settings.keep_awake").into());
+    l.set_settings_keep_awake_note(tr(lang, "settings.keep_awake_note").into());
     l.set_settings_close_note(tr(lang, "settings.close_note").into());
     l.set_settings_quit(tr(lang, "settings.quit").into());
     l.set_rules_step_plays(tr(lang, "rules.step_plays").into());

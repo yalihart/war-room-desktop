@@ -85,3 +85,37 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+
+  manifests-and-check:
+    name: verify 15-asset release set (ephemeral test key)
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dl
+      - name: Assemble 15 assets, sign with throwaway CI key, and check asset list
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp dl/installer-*/* dist/
+          python3 tool/release/manifest.py v0.1.1 "${{ github.repository }}" dist --legacy-transition
+          # Ephemeral throwaway ed25519 key for CI validation only (never the real release key).
+          TMPK=$(mktemp)
+          openssl genpkey -algorithm ED25519 -out "$TMPK"
+          for m in dist/manifest*.json; do
+            openssl pkeyutl -sign -inkey "$TMPK" -rawin -in "$m" -out "$m.sig"
+          done
+          rm -f "$TMPK"
+          (cd dist && sha256sum warroom-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          python3 tool/release/check_assets.py dist true
+          ls -lh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-release-set-15
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7

@@ -218,11 +218,12 @@ def main():
     raw = sys.argv[1:]
     legacy = "--legacy-transition" in raw
     win_installer = "--windows-installer" in raw
+    win_portable = "--windows-portable" in raw
     version = "0.1.1"
     args = []
     i = 0
     while i < len(raw):
-        if raw[i] in ("--legacy-transition", "--windows-installer"):
+        if raw[i] in ("--legacy-transition", "--windows-installer", "--windows-portable"):
             i += 1
         elif raw[i] == "--version" and i + 1 < len(raw):
             version = raw[i + 1]
@@ -238,7 +239,7 @@ def main():
         shutil.copyfile(binary, os.path.join(out, "warroom-windows-x64.exe"))
         if win_installer:
             build_windows_installer(binary, sounds, out, version)
-        if legacy:
+        if win_portable:
             write_zip(binary, sounds, os.path.join(out, "warroom-windows-x64-portable.zip"))
     elif plat == "linux-x64":
         build_appimage(binary, sounds, os.path.join(out, "warroom-linux-x64.AppImage"))

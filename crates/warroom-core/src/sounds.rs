@@ -41,6 +41,7 @@ pub const CATALOG: &[SoundChoice] = &[
     SoundChoice { id: "alarm", en: "Alarm", he: "אזעקה" },
     SoundChoice { id: "warning", en: "Warning", he: "אזהרה" },
     SoundChoice { id: "message", en: "Message (soft ding)", he: "הודעה (עדין)" },
+    SoundChoice { id: "early_warning", en: "Early warning (voice)", he: "התרעה מקדימה (קולי)" },
     SoundChoice { id: "clear", en: "All-clear", he: "הרגעה" },
     SoundChoice { id: "bell", en: "Bell", he: "פעמון" },
     SoundChoice { id: "tone", en: "Tone", he: "צליל" },
@@ -48,7 +49,7 @@ pub const CATALOG: &[SoundChoice] = &[
     SoundChoice { id: "drill", en: "Drill", he: "תרגיל" },
     SoundChoice { id: "hfcdrill", en: "Home Front drill", he: "תרגיל פיקוד העורף" },
     SoundChoice { id: "nearby", en: "Nearby", he: "בקרבת מקום" },
-    SoundChoice { id: "threat0", en: "Rockets tone", he: "צליל רקטות" },
+    SoundChoice { id: "threat0", en: "Alert (voice)", he: "אזעקה (קולי)" },
     SoundChoice { id: "threat2", en: "Infiltration tone", he: "צליל חדירה" },
     SoundChoice { id: "threat5", en: "Aircraft tone", he: "צליל כלי טיס" },
     SoundChoice { id: "threat7", en: "Non-conventional tone", he: "צליל בלתי קונבנציונלי" },
@@ -119,6 +120,16 @@ mod tests {
             assert!(!tone.en.is_empty() && !tone.he.is_empty(), "{}", tone.id);
             assert_ne!(tone.en, tone.he, "{}", tone.id);
         }
+    }
+
+    #[test]
+    fn the_early_warning_voice_is_in_the_catalog_right_after_message() {
+        let at = CATALOG.iter().position(|c| c.id == "early_warning").expect("early_warning is listed");
+        assert_eq!(CATALOG[at - 1].id, "message");
+        assert_eq!((CATALOG[at].en, CATALOG[at].he), ("Early warning (voice)", "התרעה מקדימה (קולי)"));
+        assert_eq!(CATALOG.iter().filter(|c| c.id == "early_warning").count(), 1);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds/early_warning.mp3");
+        assert!(file.is_file(), "{}", file.display());
     }
 
     #[test]

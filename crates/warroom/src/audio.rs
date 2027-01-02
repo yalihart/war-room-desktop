@@ -3,6 +3,7 @@
 //! The alert thread never waits on the device.
 
 use std::fs::File;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -173,10 +174,8 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
                     announce.stop();
                     playing_announce = false;
                     tone.stop();
-                    if let Some(dir) = sounds_dir.as_ref() {
-                        tone.set_volume(volume.clamp(0.0, 1.0));
-                        append_steps(tone, dir, &steps);
-                    }
+                    tone.set_volume(volume.clamp(0.0, 1.0));
+                    append_steps(tone, sounds_dir.as_deref(), &steps);
                 }
                 AudioCmd::Acked => {
                     if again.take().is_some() {
@@ -209,7 +208,7 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
                             playing_announce = false;
                             tone.stop();
                             tone.set_volume(volume.clamp(0.0, 1.0));
-                            let started = sounds_dir.as_ref().is_some_and(|dir| append_steps(tone, dir, &steps));
+                            let started = append_steps(tone, sounds_dir.as_deref(), &steps);
                             if !started {
                                 gate.release(generation);
                             }
@@ -256,10 +255,8 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
                 if Instant::now() >= *until {
                     again = None;
                 } else if queue.is_empty() && !playing_announce && rest.elapsed() >= Duration::from_secs(warroom_core::REPEAT_GAP_S) {
-                    if let Some(dir) = sounds_dir.as_ref() {
-                        tone.set_volume(volume.clamp(0.0, 1.0));
-                        append_steps(tone, dir, steps);
-                    }
+                    tone.set_volume(volume.clamp(0.0, 1.0));
+                    append_steps(tone, sounds_dir.as_deref(), steps);
                     ended = None;
                 }
             }
@@ -304,7 +301,7 @@ fn run(rx: Receiver<AudioCmd>, sounds_dir: Option<PathBuf>) {
 
 /// Queue a sound sequence on the tone player: each step `repeat` times back to back, then its pause (as a delay on
 /// the next sound). A step whose file is missing or unreadable is skipped. True when anything was queued.
-fn append_steps(player: &Player, dir: &Path, steps: &[SoundPlay]) -> bool {
+fn append_steps(player: &Player, dir: Option<&Path>, steps: &[SoundPlay]) -> bool {
     let mut queued = false;
     let mut gap = Duration::ZERO;
     for step in steps {
@@ -322,22 +319,49 @@ fn append_steps(player: &Player, dir: &Path, steps: &[SoundPlay]) -> bool {
     queued
 }
 
-/// Decodes a sound without opening a device. The event-ended voice falls back to the all-clear tone
-/// when its file is missing or cannot be decoded.
-fn load_step(dir: &Path, id: &str) -> Option<Decoder<std::io::BufReader<File>>> {
-    let open = |id: &str| {
-        let path = resolve_sound(dir, id)?;
-        let file = File::open(path).ok()?;
-        Decoder::try_from(file).ok()
-    };
-    open(id).or_else(|| {
-        if id == warroom_core::sounds::EVENT_ENDED {
-            eprintln!("warroom: event-ended voice clip could not be loaded; using the all-clear tone");
-            open(warroom_core::sounds::CLEAR_TONE)
-        } else {
-            None
+type ClipDecoder = Decoder<Cursor<Vec<u8>>>;
+
+fn decode(bytes: Vec<u8>) -> Option<ClipDecoder> {
+    Decoder::new(Cursor::new(bytes)).ok()
+}
+
+/// The bytes of sound id: the file in dir when it is there and decodes, otherwise the clip built into the executable.
+fn clip_bytes(dir: Option<&Path>, id: &str) -> Option<Vec<u8>> {
+    if let Some(bytes) = dir.and_then(|d| resolve_sound(d, id)).and_then(|p| std::fs::read(p).ok()) {
+        if decode(bytes.clone()).is_some() {
+            return Some(bytes);
         }
-    })
+    }
+    crate::bundled_sounds::bytes_for(id).map(<[u8]>::to_vec).filter(|b| decode(b.clone()).is_some())
+}
+
+/// Decodes a sound without opening a device. Order: the file in the sounds folder, the clip built into the
+/// executable, then a fallback: the event-ended voice falls back to the all-clear tone, and any other sound falls
+/// back to the built-in alert voice and then the siren, so a missing file never means silence for an alert.
+fn load_step(dir: Option<&Path>, id: &str) -> Option<ClipDecoder> {
+    if id == SOUND_SILENT {
+        return None;
+    }
+    if let Some(bytes) = clip_bytes(dir, id) {
+        return decode(bytes);
+    }
+    if id == warroom_core::sounds::EVENT_ENDED {
+        eprintln!("warroom: event-ended voice clip could not be loaded; using the all-clear tone");
+        if let Some(bytes) = clip_bytes(dir, warroom_core::sounds::CLEAR_TONE) {
+            return decode(bytes);
+        }
+    }
+    for fallback in ["threat0", "redalert"] {
+        if fallback != id {
+            if let Some(bytes) = crate::bundled_sounds::bytes_for(fallback) {
+                if let Some(dec) = decode(bytes.to_vec()) {
+                    eprintln!("warroom: sound {id} could not be loaded; using {fallback}");
+                    return Some(dec);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn resolve_sound(dir: &Path, id: &str) -> Option<PathBuf> {
@@ -413,7 +437,7 @@ mod tests {
             resolve_sound(&bundled, warroom_core::sounds::EVENT_ENDED),
             Some(bundled.join("event_ended.mp3"))
         );
-        let clip = load_step(&bundled, "event_ended").expect("bundled voice clip decodes");
+        let clip = load_step(Some(&bundled), "event_ended").expect("bundled voice clip decodes");
         let clip_rate = clip.sample_rate();
         let clip_channels = clip.channels();
         let clip_len = clip.count();
@@ -421,7 +445,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("warroom-event-ended-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::copy(bundled.join("clear.mp3"), dir.join("clear.mp3")).unwrap();
-        let tone = load_step(&dir, "clear").expect("clear tone decodes");
+        let tone = load_step(Some(&dir), "clear").expect("clear tone decodes");
         let tone_rate = tone.sample_rate();
         let tone_channels = tone.channels();
         let tone_len = tone.count();
@@ -430,13 +454,48 @@ mod tests {
             (tone_rate, tone_channels, tone_len)
         );
 
-        // Missing voice clip -> the all-clear tone.
-        assert_eq!(load_step(&dir, "event_ended").unwrap().count(), tone_len);
-        // Unreadable voice clip -> the all-clear tone.
+        // Missing voice clip -> the built-in event-ended clip.
+        assert_eq!(load_step(Some(&dir), "event_ended").unwrap().count(), clip_len);
+        // Unreadable voice clip -> the built-in event-ended clip.
         std::fs::write(dir.join("event_ended.mp3"), b"not an audio file").unwrap();
-        assert_eq!(load_step(&dir, "event_ended").unwrap().count(), tone_len);
-        // Other missing sounds do not fall back.
-        assert!(load_step(&dir, "threat0").is_none());
+        assert_eq!(load_step(Some(&dir), "event_ended").unwrap().count(), clip_len);
+        // Other missing sounds fall back to the built-in clip, or to the built-in alert voice.
+        assert!(load_step(Some(&dir), "threat0").is_some());
+        assert!(load_step(Some(&dir), "message").is_some());
+        assert!(load_step(None, "early_warning").is_some(), "no sounds folder at all: built-in clip");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An old sounds folder (as v0.1.0 and the emergency builds left it: no early_warning.mp3, no event_ended.mp3)
+    /// with the new binary still plays threat0, early_warning and event_ended from the right clips.
+    #[test]
+    fn an_old_sounds_folder_still_plays_the_alert_early_warning_and_event_ended_clips() {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds");
+        let dir = std::env::temp_dir().join(format!("warroom-old-sounds-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in std::fs::read_dir(&bundled).unwrap().flatten() {
+            if f.path().is_file() && !["early_warning.mp3", "event_ended.mp3"].contains(&f.file_name().to_str().unwrap()) {
+                std::fs::copy(f.path(), dir.join(f.file_name())).unwrap();
+            }
+        }
+        let len = |p: &Path, id: &str| load_step(Some(p), id).unwrap().count();
+        for id in ["threat0", "early_warning", "event_ended"] {
+            assert_eq!(len(&dir, id), len(&bundled, id), "{id} from an old folder");
+        }
+        // Read-only folder: healing fails, playback still finds the built-in clips.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let healed = crate::bundled_sounds::heal(&dir);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if !healed.failed.is_empty() {
+                assert!(!dir.join("early_warning.mp3").exists());
+                for id in ["threat0", "early_warning", "event_ended"] {
+                    assert_eq!(len(&dir, id), len(&bundled, id), "{id} from a read-only old folder");
+                }
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

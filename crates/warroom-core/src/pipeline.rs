@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(out.alert.cities.len(), 1);
         assert_eq!(p.diag.unmapped_cities, 1);
         // Drill does not match the nationwide seed (not nationwide) so baseline.
-        assert_eq!(out.decision.sound_id, "message");
+        assert_eq!(out.decision.sound_id, "early_warning");
         assert!(p.board().get(1).is_some());
 
         let clear = r#"{"type":"SYSTEM_MESSAGE","data":{"instructionType":1,"citiesIds":[1]}}"#;
@@ -551,7 +551,7 @@ mod tests {
         let out = p.ingest_draft(d, 9_000).unwrap();
         assert_eq!(out.decision.priority, crate::model::AlertPriority::Critical);
         assert!(out.decision.popup && out.decision.focus_window);
-        assert_eq!(out.decision.sound_id, "redalert");
+        assert_eq!(out.decision.sound_id, "threat0");
     }
 
     #[test]

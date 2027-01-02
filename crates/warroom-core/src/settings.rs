@@ -90,6 +90,13 @@ pub struct AppSettings {
     /// Later explicit choices of "clear" are kept.
     #[serde(default)]
     pub event_over_sound_migrated: bool,
+    /// Keep the screen awake: no display sleep or dimming, no screensaver, no idle sleep while the app runs.
+    #[serde(default)]
+    pub keep_awake: bool,
+    /// Set once the old default sounds (alert "redalert", early warning "message", and the seed rules' own
+    /// sounds) have been moved to the voice clips. Later explicit choices of the old sounds are kept.
+    #[serde(default)]
+    pub default_sounds_migrated: bool,
 }
 
 fn eight() -> i8 {
@@ -112,10 +119,10 @@ fn third() -> f32 {
     0.3
 }
 fn default_alert_sound() -> String {
-    "redalert".into()
+    "threat0".into()
 }
 fn default_baseline_sound() -> String {
-    "message".into()
+    "early_warning".into()
 }
 fn default_clear_sound() -> String {
     "event_ended".into()
@@ -154,6 +161,8 @@ impl Default for AppSettings {
             wall_window: false,
             feed_source_order: FeedSourceOrder::DirectPrimary,
             event_over_sound_migrated: true,
+            keep_awake: false,
+            default_sounds_migrated: true,
         }
     }
 }
@@ -194,6 +203,17 @@ impl AppSettings {
         }
     }
 
+    /// Whether the one-time move of the old default sounds to the voice clips is still to do for this saved
+    /// file. A missing file is a fresh install, which already starts with the new defaults.
+    pub fn default_sounds_pending(bytes: Option<&[u8]>) -> bool {
+        let Some(bytes) = bytes else { return false };
+        match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(v) => v.as_object().is_some_and(|o| o.get("defaultSoundsMigrated").and_then(|m| m.as_bool()) != Some(true)),
+            // Unreadable: nothing to migrate, and nothing to mark.
+            Err(_) => false,
+        }
+    }
+
     /// One-time migration of a saved settings file: drops the keys of the retired tile basemap
     /// (`offlineTiles`) so the file no longer carries a setting that does nothing. `None` when there
     /// was nothing to drop (the usual case after the first start), so the caller rewrites only once.
@@ -213,6 +233,23 @@ impl AppSettings {
             obj.insert("eventOverSoundMigrated".into(), serde_json::Value::Bool(true));
             changed = true;
         }
+        if obj.get("defaultSoundsMigrated").and_then(|v| v.as_bool()) != Some(true) {
+            let old_default = |obj: &serde_json::Map<String, serde_json::Value>, key: &str, old: &str| match obj.get(key) {
+                None => true,
+                Some(serde_json::Value::String(s)) => s == old || s.is_empty(),
+                Some(_) => false,
+            };
+            let alert_old = old_default(obj, "alertSound", "redalert");
+            let baseline_old = old_default(obj, "baselineSound", "message");
+            if alert_old {
+                obj.insert("alertSound".into(), serde_json::Value::String(default_alert_sound()));
+            }
+            if baseline_old {
+                obj.insert("baselineSound".into(), serde_json::Value::String(default_baseline_sound()));
+            }
+            obj.insert("defaultSoundsMigrated".into(), serde_json::Value::Bool(true));
+            changed = true;
+        }
         changed.then(|| serde_json::to_vec_pretty(&v).unwrap_or_default())
     }
 
@@ -224,6 +261,15 @@ impl AppSettings {
                         s.all_clear_sound = default_clear_sound();
                     }
                     s.event_over_sound_migrated = true;
+                }
+                if !s.default_sounds_migrated {
+                    if s.alert_sound == "redalert" || s.alert_sound.is_empty() {
+                        s.alert_sound = default_alert_sound();
+                    }
+                    if s.baseline_sound == "message" || s.baseline_sound.is_empty() {
+                        s.baseline_sound = default_baseline_sound();
+                    }
+                    s.default_sounds_migrated = true;
                 }
                 s.sanitize();
                 s
@@ -284,6 +330,23 @@ mod tests {
     }
 
     #[test]
+    fn keep_screen_awake_is_off_by_default_and_older_files_load_with_it_off() {
+        assert!(!AppSettings::default().keep_awake);
+        // A file saved before the setting existed: it loads, off, and nothing else changes.
+        let old = br#"{"lang":"he","muted":true,"eventOverSoundMigrated":true,"allClearSound":"bell","defaultSoundsMigrated":true}"#;
+        assert!(AppSettings::migrate(old).is_none(), "an older file needs no rewrite for this setting");
+        let s = AppSettings::load(old);
+        assert!(!s.keep_awake);
+        assert_eq!((s.lang, s.muted, s.all_clear_sound.as_str()), (Lang::He, true, "bell"));
+        // Once turned on it is saved and read back.
+        let on = AppSettings { keep_awake: true, ..AppSettings::default() };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"keepAwake\":true"), "{json}");
+        assert!(AppSettings::load(json.as_bytes()).keep_awake);
+        assert!(!AppSettings::load(br#"{"keepAwake":false}"#).keep_awake);
+    }
+
+    #[test]
     fn old_default_clear_migrates_to_event_ended_and_explicit_choices_stay() {
         assert_eq!(AppSettings::default().all_clear_sound, "event_ended");
         assert_eq!(AppSettings::load(br#"{"lang":"he"}"#).all_clear_sound, "event_ended");
@@ -300,8 +363,60 @@ mod tests {
         assert_eq!(AppSettings::load(&kept).all_clear_sound, "bell");
         assert_eq!(AppSettings::load(explicit).all_clear_sound, "bell");
 
-        let chosen_clear = br#"{"allClearSound":"clear","eventOverSoundMigrated":true}"#;
+        let chosen_clear = br#"{"allClearSound":"clear","eventOverSoundMigrated":true,"defaultSoundsMigrated":true}"#;
         assert!(AppSettings::migrate(chosen_clear).is_none());
         assert_eq!(AppSettings::load(chosen_clear).all_clear_sound, "clear");
+    }
+
+    #[test]
+    fn fresh_install_gets_the_voice_defaults_for_alerts_and_early_warnings() {
+        let d = AppSettings::default();
+        assert_eq!((d.alert_sound.as_str(), d.baseline_sound.as_str()), ("threat0", "early_warning"));
+        assert!(d.default_sounds_migrated, "a fresh install is already on the new defaults");
+        assert!(!AppSettings::default_sounds_pending(None));
+        // Missing or empty fields take the new defaults.
+        let s = AppSettings::load(br#"{"lang":"he","alertSound":"","baselineSound":""}"#);
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("threat0", "early_warning"));
+        let mut e = EngineSettings { alert_sound: String::new(), baseline_sound: String::new(), ..EngineSettings::default() };
+        e.clamp();
+        assert_eq!((e.alert_sound.as_str(), e.baseline_sound.as_str()), ("threat0", "early_warning"));
+        let e = EngineSettings::default();
+        assert_eq!((e.alert_sound.as_str(), e.baseline_sound.as_str()), ("threat0", "early_warning"));
+    }
+
+    #[test]
+    fn old_default_sounds_migrate_once_and_chosen_sounds_stay() {
+        let old = br#"{"lang":"he","alertSound":"redalert","baselineSound":"message","masterVolume":0.4,"eventOverSoundMigrated":true}"#;
+        assert!(AppSettings::default_sounds_pending(Some(old)));
+        let migrated = AppSettings::migrate(old).expect("old defaults are rewritten");
+        let s = AppSettings::load(&migrated);
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("threat0", "early_warning"));
+        assert!(s.default_sounds_migrated);
+        assert_eq!(s.lang, Lang::He);
+        assert!((s.master_volume - 0.4).abs() < 1e-6, "volumes are untouched");
+        // Second start: nothing to do.
+        assert!(!AppSettings::default_sounds_pending(Some(&migrated)));
+        assert!(AppSettings::migrate(&migrated).is_none());
+
+        // A file from before these keys existed: missing fields become the new defaults.
+        let bare = br#"{"lang":"en","eventOverSoundMigrated":true}"#;
+        let s = AppSettings::load(&AppSettings::migrate(bare).unwrap());
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("threat0", "early_warning"));
+
+        // Sounds the user chose are kept.
+        let chosen = br#"{"alertSound":"redalert3","baselineSound":"bell","eventOverSoundMigrated":true}"#;
+        let s = AppSettings::load(&AppSettings::migrate(chosen).unwrap());
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("redalert3", "bell"));
+        // Only one of the two is the old default.
+        let half = br#"{"alertSound":"bell","baselineSound":"message","eventOverSoundMigrated":true}"#;
+        let s = AppSettings::load(&AppSettings::migrate(half).unwrap());
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("bell", "early_warning"));
+
+        // After the migration, going back to the old sounds on purpose is kept.
+        let back = br#"{"alertSound":"redalert","baselineSound":"message","defaultSoundsMigrated":true,"eventOverSoundMigrated":true}"#;
+        assert!(!AppSettings::default_sounds_pending(Some(back)));
+        assert!(AppSettings::migrate(back).is_none());
+        let s = AppSettings::load(back);
+        assert_eq!((s.alert_sound.as_str(), s.baseline_sound.as_str()), ("redalert", "message"));
     }
 }

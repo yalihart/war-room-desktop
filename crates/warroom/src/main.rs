@@ -36,6 +36,8 @@ mod news;
 mod ops;
 mod wslog_ui;
 mod windowing;
+mod awake;
+mod bundled_sounds;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -68,6 +70,22 @@ fn main() {
     }
 }
 
+thread_local! {
+    /// The single-copy lock, kept until exit or until this process starts the next copy (updater_ui releases it).
+    static INSTANCE: std::cell::OnceCell<std::cell::RefCell<Option<windowing::Instance>>> = const { std::cell::OnceCell::new() };
+}
+
+/// Release the single-copy lock so a copy this process starts can take it.
+pub fn release_instance_lock() {
+    INSTANCE.with(|c| {
+        if let Some(slot) = c.get() {
+            if let Some(i) = slot.borrow_mut().take() {
+                i.release();
+            }
+        }
+    });
+}
+
 fn run() -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -75,9 +93,16 @@ fn run() -> Result<(), String> {
     let _ = std::fs::create_dir_all(&data);
     // One copy only. A second start asks the running one to show its window and ends here. (The wait covers a
     // copy that is just ending: the restart after an update or a crash.)
-    let Some(instance) = windowing::Instance::acquire(&data, Duration::from_secs(4)) else {
-        return Ok(());
+    // A copy started by the update supervisor of an older version (0.1.0, emergency.1 to .4) finds that old copy still
+    // running and holding the single-copy lock while it watches this start. That lock is not a second user start:
+    // take the lock if it is free, otherwise carry on without it.
+    let supervised = std::env::var_os("WARROOM_SUPERVISED").is_some();
+    let instance = match windowing::Instance::acquire(&data, Duration::from_secs(4)) {
+        Some(i) => Some(i),
+        None if supervised => None,
+        None => return Ok(()),
     };
+    INSTANCE.with(|c| { let _ = c.set(std::cell::RefCell::new(instance)); });
     // A staged update is swapped in (and started) before anything else opens; a bad one is rolled back.
     let early = updater_ui::early(&data);
     // Detect a new install BEFORE reading/writing settings, rules, or opening history.db (SPEC §25.1).
@@ -85,11 +110,16 @@ fn run() -> Result<(), String> {
     if first_run {
         let _ = warroom_core::mark_setup_pending(&data);
     }
+    // One-time move of the old default sounds to the voice clips (settings and the seed rules), before either is used.
+    let default_sounds_pending = if first_run { false } else { migrate_default_sounds(&data) };
     let mut settings = load_settings(&data);
     if first_run {
         settings.lang = warroom_core::os_default_lang();
     }
     let mut rules = load_rules(&data);
+    if default_sounds_pending && warroom_core::migrate_seed_default_sounds(&mut rules) > 0 {
+        let _ = safety::write_atomic(&data.join("rules.json"), &rules_ui::file_bytes(&rules));
+    }
     let audit = AuditLog::open();
 
     let cities_hash = assets::sha256_hex(assets::CITIES_JSON);
@@ -127,7 +157,19 @@ fn run() -> Result<(), String> {
     let blocked = !boot_error.is_empty();
 
     let db = Db::open(&data.join("history.db"));
-    let sounds = find_dir(&sound_candidates(&exe_dir));
+    // An older updater swaps only the binary, so sounds/ may be from an older version: write the clips built into this
+    // executable that are missing or outdated. If the folder cannot be written, they play from memory instead.
+    let mut sounds = find_dir(&sound_candidates(&exe_dir));
+    {
+        let target = sounds.clone().unwrap_or_else(|| exe_dir.join("sounds"));
+        let healed = bundled_sounds::heal(&target);
+        if sounds.is_none() && target.is_dir() {
+            sounds = Some(target.clone());
+        }
+        if !healed.written.is_empty() || !healed.failed.is_empty() {
+            eprintln!("[sounds] built-in clips written: {:?}; not writable (played from memory): {:?}", healed.written, healed.failed);
+        }
+    }
     // The connection log: a bounded ring, fed off the hot path, read only by the log window.
     let (ws_recorder, ws_shared) = wslog::start();
     let runtime = if blocked {
@@ -1283,7 +1325,7 @@ fn run() -> Result<(), String> {
     let _health_timer = wire_health(&ui, settings_ui.clone(), lang.clone(), audio.clone(), cmd.clone(), data.clone(), view.is_some());
     let _updater_timer = updater_ui::wire(&ui, &data, lang.clone(), settings_ui.borrow().auto_update, view.clone());
     let _ops_timer = wire_ops(&ui, settings_ui.clone(), lang.clone(), rules_ctl.clone(), data.clone(), view.is_some());
-    let _window_timer = wire_window(&ui, &data, settings_ui.clone(), lang.clone(), instance);
+    let _window_timer = wire_window(&ui, &data, settings_ui.clone(), lang.clone());
     // Developer aid: WARROOM_SNAPSHOT=<file.png> saves a picture of the window as the app drew it, a few seconds
     // after the start and then every 5 s (no screen capture, nothing brought to the front).
     let _snapshot_timer = std::env::var("WARROOM_SNAPSHOT").ok().map(|path| {
@@ -1711,6 +1753,27 @@ fn wire_ops(ui: &AppWindow, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell
             ui.set_rulesfile_msg(e.into());
         }
     });
+    // Keep screen awake: the saved choice is applied at start, and every change is saved and applied at once.
+    {
+        let on = settings.borrow().keep_awake;
+        ui.set_set_keep_awake(on);
+        if on {
+            let note = awake_note(awake::set(true), *lang.borrow());
+            ui.set_keep_awake_status(note.into());
+        }
+    }
+    let (weak, st, dir, lg) = (ui.as_weak(), settings.clone(), data.clone(), lang.clone());
+    ui.on_set_keep_awake_toggled(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let on = ui.get_set_keep_awake();
+        {
+            let mut s = st.borrow_mut();
+            s.keep_awake = on;
+            save_settings(&dir, &s);
+        }
+        let note = awake_note(awake::set(on), *lg.borrow());
+        ui.set_keep_awake_status(note.into());
+    });
     let (st, dir) = (settings.clone(), data.clone());
     ui.on_set_selftest(move |i| {
         let mut s = st.borrow_mut();
@@ -1966,7 +2029,7 @@ fn wire_health(
 
 /// The window's place on the monitors: restored at start, remembered while running, rescued when its monitor goes,
 /// the Displays settings, wall mode, and the "show yourself" request of a second start. One 1 s timer.
-fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell<Lang>>, instance: windowing::Instance) -> Timer {
+fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell<Lang>>) -> Timer {
     // what wall mode replaced, to go back to
     let before_wall: Rc<RefCell<Option<windowing::Saved>>> = Rc::new(RefCell::new(None));
 
@@ -2038,7 +2101,7 @@ fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, 
             }
             return;
         }
-        if instance.show_requested() {
+        if INSTANCE.with(|c| c.get().and_then(|s| s.borrow().as_ref().map(|i| i.show_requested())).unwrap_or(false)) {
             ui.window().set_minimized(false);
             focus::raise(ui.window());
         }
@@ -2728,6 +2791,7 @@ fn wire(
         }
     });
     ui.on_quit(|| {
+        awake::release();
         tray::remove();
         std::process::exit(0)
     });
@@ -3168,6 +3232,29 @@ fn unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// One-time move of the old default sounds to the voice clips. Returns whether it was still pending, so the
+/// caller moves the seed rules' own sounds too. The marker (defaultSoundsMigrated in settings.json) is written
+/// even for a fresh install, so a user who later picks an old default sound on purpose keeps it.
+fn migrate_default_sounds(data: &Path) -> bool {
+    let path = data.join("settings.json");
+    let bytes = safety::read_json(&path);
+    if bytes.is_none() {
+        if !path.exists() {
+            save_settings(data, &AppSettings::default());
+        }
+        // No settings file, but saved rules from before: those seed rules still get the one-time move.
+        return data.join("rules.json").exists();
+    }
+    if !AppSettings::default_sounds_pending(bytes.as_deref()) {
+        return false;
+    }
+    // migrate also writes the marker (and does the older migrations).
+    if let Some(clean) = bytes.as_deref().and_then(AppSettings::migrate) {
+        let _ = safety::write_atomic(&path, &clean);
+    }
+    true
+}
+
 fn load_settings(data: &Path) -> AppSettings {
     let path = data.join("settings.json");
     // (a file cut by a crash mid-save reads back from the copy kept beside it)
@@ -3189,6 +3276,15 @@ fn load_rules(data: &Path) -> Vec<PriorityRule> {
     match safety::read_json(&data.join("rules.json")) {
         Some(b) => warroom_core::load_rules(&b),
         None => warroom_core::seed_rules(),
+    }
+}
+
+/// The note under "Keep screen awake" when the system could not do all or any of it ("" when it did, or when off).
+fn awake_note(outcome: awake::Outcome, lang: Lang) -> String {
+    match outcome {
+        awake::Outcome::Held => String::new(),
+        awake::Outcome::Partial(_) => tr(lang, "settings.keep_awake_partial"),
+        awake::Outcome::Failed(_) => tr(lang, "settings.keep_awake_failed"),
     }
 }
 

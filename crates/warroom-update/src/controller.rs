@@ -484,13 +484,27 @@ impl Worker {
                 w.set_phase(if matches!(before, Phase::Failed(_) | Phase::Checking) { Phase::Idle } else { before });
             }
         };
-        let name = config::manifest_asset(&self.cfg.os, &self.cfg.arch);
-        let (Some(m_asset), Some(s_asset)) = (release.asset(&name), release.asset(&format!("{name}.sig"))) else {
-            self.env.log(&format!("release {} has no {name}: nothing for this platform", release.tag));
-            self.saved.etag = etag;
-            self.save();
-            calm(self, false);
-            return;
+        // The merged manifest.json when the release has one; otherwise the legacy per-platform manifest that v0.1.0
+        // releases carry. A merged manifest without its signature is refused, never skipped in favour of the legacy one.
+        let merged = release.asset(config::MERGED_MANIFEST);
+        let legacy_name = config::manifest_asset(&self.cfg.os, &self.cfg.arch);
+        let (m_asset, s_asset, is_merged) = match (merged, release.asset(&format!("{}.sig", config::MERGED_MANIFEST))) {
+            (Some(m), Some(sig)) => (m, sig, true),
+            (Some(_), None) => {
+                self.env.log(&format!("update refused: release {} has {} without its signature", release.tag, config::MERGED_MANIFEST));
+                calm(self, true);
+                return;
+            }
+            (None, _) => {
+                let (Some(m), Some(sig)) = (release.asset(&legacy_name), release.asset(&format!("{legacy_name}.sig"))) else {
+                    self.env.log(&format!("release {} has no {} or {legacy_name}: nothing for this platform", release.tag, config::MERGED_MANIFEST));
+                    self.saved.etag = etag;
+                    self.save();
+                    calm(self, false);
+                    return;
+                };
+                (m, sig, false)
+            }
         };
         let agent = github::agent(self.cfg.api_timeout);
         let mut fetched = Vec::new();
@@ -525,7 +539,13 @@ impl Worker {
                 }
             }
         }
-        let m = match manifest::verify(&fetched[0], &fetched[1], &self.cfg.pubkey) {
+        // The signature is checked over the exact manifest bytes before anything in the manifest is read.
+        let verified = if is_merged {
+            manifest::verify_merged(&fetched[0], &fetched[1], &self.cfg.pubkey, &self.cfg.os, &self.cfg.arch)
+        } else {
+            manifest::verify(&fetched[0], &fetched[1], &self.cfg.pubkey)
+        };
+        let m = match verified {
             Ok(m) => m,
             Err(e) => {
                 // An unsigned or invalid update is refused. It never reaches the download.

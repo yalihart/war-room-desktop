@@ -54,7 +54,7 @@ pub struct Early {
 pub fn early(data: &Path) -> Early {
     let resume_page = std::env::var(RESUME_ENV).ok().and_then(|v| v.parse::<i32>().ok());
     std::env::remove_var(RESUME_ENV);
-    let Ok(exe) = std::env::current_exe() else { return Early { resume_page } };
+    let Ok(exe) = std::env::current_exe().map(|e| install::install_exe(&e)) else { return Early { resume_page } };
     let dir = data.join("updates");
     let layout = Layout::new(&dir);
     let current = current_version();
@@ -134,7 +134,7 @@ pub fn relaunch_if_requested() {
     if page < 0 {
         return;
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = std::env::current_exe().map(|e| install::install_exe(&e)) {
         // The database and sockets of this process are closing; give them a moment before the new one opens them.
         std::thread::sleep(Duration::from_millis(300));
         crate::release_instance_lock();

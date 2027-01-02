@@ -144,9 +144,20 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(PathBuf, PathBuf), InstallError
         if !st.success() {
             return Err(InstallError::Unpack("unzip failed".into()));
         }
-    } else {
-        // A bare executable.
+    } else if name.ends_with(".dmg") {
+        extract_dmg(pkg, out)?;
+    } else if name.ends_with(".appimage") {
+        // An AppImage is one executable file. It is staged as the executable and swapped in like a bare binary.
+        #[cfg(target_os = "linux")]
         fs::copy(pkg, out.join(exe_name()))?;
+        #[cfg(not(target_os = "linux"))]
+        return Err(InstallError::Unpack("AppImage packages are only used on Linux".into()));
+    } else if name.ends_with(".exe") || !name.contains('.') || name.ends_with("warroom") {
+        // A bare executable (the Windows package).
+        fs::copy(pkg, out.join(exe_name()))?;
+    } else {
+        // Never copy an unknown package type in as if it were the executable.
+        return Err(InstallError::Unpack(format!("unknown package type: {name}")));
     }
     if let Some(app) = find_app(out) {
         let macos = app.join("Contents/MacOS");
@@ -160,6 +171,56 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(PathBuf, PathBuf), InstallError
     }
     let exe = find_file(out, &[exe_name(), "warroom", "warroom.exe"]).ok_or_else(|| InstallError::Unpack("no executable in the package".into()))?;
     Ok((exe.clone(), exe))
+}
+
+/// Mount a .dmg read-only, copy the `.app` bundle out of it into `out`, and always detach it again.
+#[cfg(target_os = "macos")]
+fn extract_dmg(pkg: &Path, out: &Path) -> Result<(), InstallError> {
+    let mnt = out.join(".dmg-mount");
+    fs::create_dir_all(&mnt)?;
+    let st = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint"])
+        .arg(&mnt)
+        .arg(pkg)
+        .status()?;
+    if !st.success() {
+        let _ = fs::remove_dir(&mnt);
+        return Err(InstallError::Unpack("hdiutil attach failed".into()));
+    }
+    let copied = match find_app(&mnt) {
+        Some(app) => {
+            let dest = out.join(app.file_name().unwrap_or_default());
+            copy_tree(&app, &dest).map_err(|e| InstallError::Unpack(format!("copying the app from the dmg: {e}")))
+        }
+        None => Err(InstallError::Unpack("no .app in the dmg".into())),
+    };
+    let detached = Command::new("/usr/bin/hdiutil").arg("detach").arg(&mnt).status().map(|s| s.success()).unwrap_or(false);
+    if !detached {
+        let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force"]).arg(&mnt).status();
+    }
+    let _ = fs::remove_dir(&mnt);
+    copied
+}
+
+#[cfg(not(target_os = "macos"))]
+fn extract_dmg(_pkg: &Path, _out: &Path) -> Result<(), InstallError> {
+    Err(InstallError::Unpack("dmg packages are only used on macOS".into()))
+}
+
+/// The file an update replaces and relaunches.
+///
+/// Inside a running AppImage, `current_exe` is the executable in the read-only mount (`$APPDIR`), which disappears
+/// when the process exits. The AppImage runtime puts the path of the .AppImage file itself in `$APPIMAGE`; that is the
+/// file to swap and to start again. Anywhere else this is `current_exe`.
+pub fn install_exe(current_exe: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(p) = std::env::var_os("APPIMAGE") {
+        let p = PathBuf::from(p);
+        if p.is_absolute() && p.is_file() {
+            return p;
+        }
+    }
+    current_exe.to_path_buf()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -269,7 +330,10 @@ fn clear_staged(l: &Layout) {
 /// The `sounds/` folder that belongs to an install target: next to the executable on Windows and Linux. A macOS
 /// bundle carries its sounds inside itself (`Contents/MacOS/sounds`), so swapping the bundle swaps them too.
 fn sounds_beside(target: &Path) -> Option<PathBuf> {
-    if target.extension().is_some_and(|e| e == "app") {
+    if target
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("app") || e.eq_ignore_ascii_case("appimage"))
+    {
         return None;
     }
     target.parent().map(|d| d.join("sounds"))
@@ -735,6 +799,62 @@ mod tests {
     }
 
     #[test]
+    fn an_appimage_is_staged_as_the_executable_and_swapped_in() {
+        let d = tmp("appimage");
+        let exe = d.join("WarRoom.AppImage");
+        fs::write(&exe, b"old-appimage").unwrap();
+        let l = Layout::new(d.join("updates"));
+        let pkg = d.join("warroom-linux-x64.AppImage");
+        fs::write(&pkg, b"new-appimage").unwrap();
+        if cfg!(target_os = "linux") {
+            let staged = stage(&pkg, &v("2.0.0"), &l).unwrap();
+            assert_eq!(staged.rel, "warroom");
+            assert!(matches!(apply(&l, &exe, &v("1.0.0"), 1), Applied::Swapped { .. }));
+            assert_eq!(fs::read(&exe).unwrap(), b"new-appimage");
+            assert_eq!(fs::read(d.join("WarRoom.AppImage.prev")).unwrap(), b"old-appimage");
+        } else {
+            assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_))));
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_dmg_is_not_copied_in_as_an_executable_off_macos() {
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let d = tmp("dmg");
+        let l = Layout::new(d.join("updates"));
+        let pkg = d.join("warroom-macos-universal.dmg");
+        fs::write(&pkg, b"dmg-bytes").unwrap();
+        assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_))));
+        assert!(read_staged(&l).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unknown_package_type_is_refused_instead_of_installed() {
+        let d = tmp("unknown");
+        let l = Layout::new(d.join("updates"));
+        for name in ["warroom-windows-x64-portable.zip", "package.7z", "setup.msi"] {
+            let pkg = d.join(name);
+            fs::write(&pkg, b"whatever").unwrap();
+            // .zip on Unix is unpacked by unzip/ditto and fails there; on Windows it is refused outright.
+            assert!(matches!(stage(&pkg, &v("2.0.0"), &l), Err(InstallError::Unpack(_) | InstallError::Io(_))), "{name}");
+        }
+        assert!(read_staged(&l).is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn install_exe_is_current_exe_outside_an_appimage() {
+        let exe = PathBuf::from("/opt/warroom/warroom");
+        if std::env::var_os("APPIMAGE").is_none() {
+            assert_eq!(install_exe(&exe), exe);
+        }
+    }
+
+    #[test]
     fn a_wrong_integrity_sidecar_is_refused() {
         let d = tmp("integ");
         let exe = d.join("warroom");
@@ -826,5 +946,49 @@ mod tests {
         rollback(&l, &exe).unwrap();
         assert!(!d.join("sounds").exists());
         let _ = fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn appimage_replaces_whole_file_without_touching_sibling_sounds() {
+        let d = tmp("appimage-no-sounds-swap");
+        let l = Layout::new(d.join("updates"));
+        let appimage = d.join("warroom-linux-x64.AppImage");
+        let sibling_sounds = d.join("sounds");
+        fs::create_dir_all(&sibling_sounds).unwrap();
+        fs::write(sibling_sounds.join("keep.txt"), b"untouched").unwrap();
+        fs::write(&appimage, b"OLD-APPIMAGE").unwrap();
+        assert_eq!(sounds_beside(&appimage), None);
+
+        fs::create_dir_all(d.join("dl")).unwrap();
+        let pkg = d.join("dl").join("warroom-linux-x64.AppImage");
+        fs::write(&pkg, b"NEW-APPIMAGE-WITH-SOUNDS-INSIDE").unwrap();
+        stage(&pkg, &Version::parse("1.1.0").unwrap(), &l).unwrap();
+
+        let applied = apply(&l, &appimage, &Version::parse("1.0.0").unwrap(), 1_700_000_000);
+        assert!(matches!(applied, Applied::Swapped { .. }), "got {applied:?}");
+        assert_eq!(fs::read(&appimage).unwrap(), b"NEW-APPIMAGE-WITH-SOUNDS-INSIDE");
+        assert_eq!(fs::read(d.join("warroom-linux-x64.AppImage.prev")).unwrap(), b"OLD-APPIMAGE");
+        assert_eq!(fs::read(sibling_sounds.join("keep.txt")).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn inno_install_dir_keeps_sounds_on_bare_exe_update_and_resolves_sounds_beside() {
+        let d = tmp("inno-sounds-beside");
+        let l = Layout::new(d.join("updates"));
+        let install_dir = d.join("Programs").join("War Room");
+        let sounds_dir = install_dir.join("sounds");
+        fs::create_dir_all(&sounds_dir).unwrap();
+        let exe = install_dir.join("warroom.exe");
+        fs::write(&exe, b"OLD-WIN-EXE").unwrap();
+        fs::write(sounds_dir.join("redalert3.mp3"), b"existing-clip").unwrap();
+        assert_eq!(sounds_beside(&exe), Some(sounds_dir.clone()));
+
+        let pkg = d.join("warroom-windows-x64.exe");
+        fs::write(&pkg, b"NEW-WIN-EXE").unwrap();
+        stage(&pkg, &Version::parse("1.1.0").unwrap(), &l).unwrap();
+
+        let applied = apply(&l, &exe, &Version::parse("1.0.0").unwrap(), 1_700_000_000);
+        assert!(matches!(applied, Applied::Swapped { .. }), "got {applied:?}");
+        assert_eq!(fs::read(&exe).unwrap(), b"NEW-WIN-EXE");
+        assert_eq!(fs::read(sounds_dir.join("redalert3.mp3")).unwrap(), b"existing-clip");
     }
 }

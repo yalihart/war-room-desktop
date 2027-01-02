@@ -1,0 +1,457 @@
+// First-run setup overlay (SPEC §25, D293).
+// Two screens, only for a new installation. Full-window `surface`, centred 480px column, no card chrome.
+
+import { ScrollView } from "std-widgets.slint";
+import { Tokens, Dir } from "tokens.slint";
+import { Button, CityDropdown, FocusRing, Hit, TextField, Toggle } from "components.slint";
+
+component LangRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> focused-kb;
+    callback activated();
+    height: 56px;
+    background: selected ? Tokens.accent-soft : (ta.has-hover ? Tokens.hover : transparent);
+    animate background { duration: Tokens.fast; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.activated(); }
+
+    GridLayout {
+        padding-left: Tokens.s4;
+        padding-right: Tokens.s4;
+        spacing: Tokens.s3;
+        Text {
+            row: 0; col: Dir.rtl ? 1 : 0;
+            horizontal-stretch: 1;
+            text: root.label;
+            font-family: Tokens.font;
+            font-size: Tokens.t-title;
+            font-weight: root.selected ? Tokens.w-semibold : Tokens.w-regular;
+            color: Tokens.text;
+            vertical-alignment: center;
+            horizontal-alignment: Dir.start;
+        }
+        Rectangle {
+            row: 0; col: Dir.rtl ? 0 : 1;
+            width: 16px;
+            if root.selected: Path {
+                width: 16px; height: 16px;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 16; viewbox-height: 16;
+                stroke: Tokens.text; stroke-width: 2px; fill: transparent;
+                MoveTo { x: 3; y: 8.5; }
+                LineTo { x: 6.5; y: 12; }
+                LineTo { x: 13; y: 4.5; }
+            }
+        }
+    }
+
+    FocusRing {
+        x: 2px; y: 2px;
+        width: parent.width - 4px; height: parent.height - 4px;
+        show: root.focused-kb;
+        radius: Tokens.r-s;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+}
+
+export component SetupOverlay inherits Rectangle {
+    // State
+    in-out property <int> step: 0;                // 0 = Language, 1 = Home city & alerts
+    in-out property <int> lang: 0;                // 0 = EN, 1 = HE
+    in-out property <bool> lang-picked: false;    // true after user activates either language row
+    in-out property <string> query: "";
+    in-out property <bool> query-empty: true;
+    in-out property <[Hit]> hits;
+    in-out property <int> hi: 0;
+    in-out property <int> chosen-id: -1;
+    in-out property <string> chosen-name: "";
+    in-out property <string> chosen-sub: "";
+    in-out property <string> chosen-change-a11y: "";
+    in-out property <string> rules-preview: "";
+    in-out property <string> nomatch-text: "";
+    in-out property <bool> catalog-loading: false;
+    in-out property <bool> catalog-error: false;
+    in-out property <bool> mute-unmatched: false;
+    in-out property <bool> saving: false;
+    in-out property <string> save-error: "";
+
+    // Labels (all from §25.7)
+    in property <string> l-step1;
+    in property <string> l-step2;
+    in property <string> l-lang-title;
+    in property <string> l-continue;
+    in property <string> l-city-title;
+    in property <string> l-city-label;
+    in property <string> l-city-placeholder;
+    in property <string> l-city-hint;
+    in property <string> l-city-loading;
+    in property <string> l-city-results;
+    in property <string> l-city-error;
+    in property <string> l-retry;
+    in property <string> l-city-change;
+    in property <string> l-mute;
+    in property <string> l-mute-note;
+    in property <string> l-back;
+    in property <string> l-finish;
+    in property <string> l-saving;
+
+    // Callbacks
+    callback pick-lang(int);
+    callback go-next();
+    callback go-back();
+    callback search-changed(string);
+    callback pick-city(int);
+    callback clear-city();
+    callback retry-catalog();
+    callback finish();
+
+
+    background: Tokens.surface;
+    accessible-role: groupbox;
+    accessible-label: step == 0 ? l-lang-title : l-city-title;
+
+    // Swallow clicks on the background so nothing behind setup can be reached.
+    TouchArea {}
+
+    // Consume Escape on both screens so it does nothing (§25.1).
+    esc-guard := FocusScope {
+        capture-key-pressed(e) => {
+            if (e.text == Key.Escape) { return accept; }
+            reject
+        }
+
+        ScrollView {
+            width: parent.width;
+            height: parent.height;
+            content-width: parent.width;
+
+            VerticalLayout {
+                alignment: start;
+                padding-top: root.height <= 760px ? Tokens.s7 : 2 * Tokens.s7;
+                padding-bottom: Tokens.s7;
+                padding-left: max(Tokens.s6, (root.width - min(480px, root.width - 2 * Tokens.s6)) / 2);
+                padding-right: max(Tokens.s6, (root.width - min(480px, root.width - 2 * Tokens.s6)) / 2);
+
+                // ============================================ Screen 1: Language (§25.3)
+                if root.step == 0: VerticalLayout {
+                    width: min(480px, root.width - 2 * Tokens.s6);
+                    spacing: 0px;
+
+                    // Step indicator (bilingual until a language row is activated)
+                    if !root.lang-picked: HorizontalLayout {
+                        alignment: Dir.rtl ? end : start;
+                        spacing: Tokens.s2;
+                        Text {
+                            text: "1 מתוך 2";
+                            font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3;
+                        }
+                        Text {
+                            text: "·";
+                            font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3;
+                        }
+                        Text {
+                            text: "1 of 2";
+                            font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3;
+                        }
+                    }
+                    if root.lang-picked: Text {
+                        text: root.l-step1;
+                        font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3;
+                        horizontal-alignment: Dir.start;
+                    }
+
+                    Rectangle { height: Tokens.s2; }
+
+                    // Heading (bilingual until a language row is activated, separate Text elements)
+                    if !root.lang-picked: HorizontalLayout {
+                        alignment: Dir.rtl ? end : start;
+                        spacing: Tokens.s2;
+                        Text {
+                            text: "בחירת שפה";
+                            font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text;
+                        }
+                        Text {
+                            text: "/";
+                            font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text-3;
+                        }
+                        Text {
+                            text: "Choose your language";
+                            font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text;
+                        }
+                    }
+                    if root.lang-picked: Text {
+                        text: root.l-lang-title;
+                        font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text;
+                        horizontal-alignment: Dir.start; wrap: word-wrap;
+                    }
+
+                    Rectangle { height: Tokens.s5; }
+
+                    // Two 56px rows always in order: עברית, then English
+                    lang-group := FocusScope {
+                        property <bool> kb;
+                        focus-gained(r) => { self.kb = r == FocusReason.tab-navigation; }
+                        key-pressed(e) => {
+                            if (e.text == Key.Escape) { return accept; }
+                            if (e.text == Key.UpArrow || e.text == Key.DownArrow || e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                                root.pick-lang(root.lang == 1 ? 0 : 1);
+                                return accept;
+                            }
+                            if (e.text == " " || e.text == "\n") {
+                                root.pick-lang(root.lang);
+                                return accept;
+                            }
+                            reject
+                        }
+                        VerticalLayout {
+                            spacing: 0px;
+                            Rectangle { height: 1px; background: Tokens.line; }
+                            LangRow {
+                                label: "עברית";
+                                selected: root.lang == 1;
+                                focused-kb: lang-group.has-focus && lang-group.kb && root.lang == 1;
+                                activated => { lang-group.focus(); root.pick-lang(1); }
+                            }
+                            Rectangle { height: 1px; background: Tokens.line; }
+                            LangRow {
+                                label: "English";
+                                selected: root.lang == 0;
+                                focused-kb: lang-group.has-focus && lang-group.kb && root.lang == 0;
+                                activated => { lang-group.focus(); root.pick-lang(0); }
+                            }
+                            Rectangle { height: 1px; background: Tokens.line; }
+                        }
+                    }
+
+                    Rectangle { height: Tokens.s5; }
+
+                    // Continue at reading-end (bilingual until a row is activated)
+                    HorizontalLayout {
+                        alignment: Dir.rtl ? start : end;
+                        Button {
+                            kind: 2;
+                            label: root.lang-picked
+                                ? root.l-continue
+                                : (Dir.rtl ? "המשך / Continue" : "Continue / המשך");
+                            clicked => { root.go-next(); }
+                        }
+                    }
+                }
+
+                // ============================================ Screen 2: Home city & alerts (§25.4)
+                if root.step == 1: VerticalLayout {
+                    width: min(480px, root.width - 2 * Tokens.s6);
+                    spacing: 0px;
+
+                    Text {
+                        text: root.l-step2;
+                        font-family: Tokens.font; font-size: Tokens.t-caption; font-weight: Tokens.w-regular; color: Tokens.text-3;
+                        horizontal-alignment: Dir.start;
+                    }
+
+                    Rectangle { height: Tokens.s2; }
+
+                    Text {
+                        text: root.l-city-title;
+                        font-family: Tokens.font; font-size: Tokens.t-heading; font-weight: Tokens.w-semibold; color: Tokens.text;
+                        horizontal-alignment: Dir.start; wrap: word-wrap;
+                    }
+
+                    Rectangle { height: Tokens.s5; }
+
+                    // Unchosen state: label + TextField + inline results/state
+                    if root.chosen-id < 0: VerticalLayout {
+                        spacing: 0px;
+                        Text {
+                            text: root.l-city-label;
+                            font-family: Tokens.font; font-size: Tokens.t-small; font-weight: Tokens.w-medium; color: Tokens.text-2;
+                            horizontal-alignment: Dir.start;
+                        }
+                        Rectangle { height: Tokens.s1; }
+                        search-field := TextField {
+                            placeholder: root.l-city-placeholder;
+                            a11y-label: root.l-city-label;
+                            text <=> root.query;
+                            edited(t) => { root.hi = 0; root.search-changed(t); }
+                            accepted(_) => {
+                                if (!root.catalog-error && !root.catalog-loading && root.hits.length > 0 && root.hi >= 0 && root.hi < root.hits.length) {
+                                    root.pick-city(root.hits[root.hi].id);
+                                }
+                            }
+                            key(e) => {
+                                if (e.text == Key.Escape) { return accept; }
+                                if (e.text == Key.DownArrow && root.hits.length > 0) {
+                                    root.hi = mod(root.hi + 1, min(root.hits.length, 8));
+                                    return accept;
+                                }
+                                if (e.text == Key.UpArrow && root.hits.length > 0) {
+                                    let n = min(root.hits.length, 8);
+                                    root.hi = mod(root.hi + n - 1, n);
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        Rectangle { height: Tokens.s2; }
+
+                        // Data-load error state
+                        if root.catalog-error: VerticalLayout {
+                            spacing: Tokens.s2;
+                            Text {
+                                text: root.l-city-error;
+                                font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text;
+                                horizontal-alignment: Dir.start; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: Dir.rtl ? end : start;
+                                Button {
+                                    kind: 1;
+                                    label: root.l-retry;
+                                    clicked => { root.retry-catalog(); }
+                                }
+                            }
+                        }
+
+                        // Loading state (after 300ms if catalog is still loading)
+                        if !root.catalog-error && root.catalog-loading: Text {
+                            text: root.l-city-loading;
+                            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2;
+                            horizontal-alignment: Dir.start; wrap: word-wrap;
+                        }
+
+                        // Empty / initial hint
+                        if !root.catalog-error && !root.catalog-loading && root.query-empty: Text {
+                            text: root.l-city-hint;
+                            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2;
+                            horizontal-alignment: Dir.start; wrap: word-wrap;
+                        }
+
+                        // No match
+                        if !root.catalog-error && !root.catalog-loading && !root.query-empty && root.hits.length == 0: Text {
+                            text: root.nomatch-text;
+                            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2;
+                            horizontal-alignment: Dir.start; wrap: word-wrap;
+                        }
+
+                        // Inline results (up to 4 rows visible = 160px, scrollable for up to 8)
+                        if !root.catalog-error && !root.catalog-loading && !root.query-empty && root.hits.length > 0: CityDropdown {
+                            inline-mode: true;
+                            hits: root.hits;
+                            hi <=> root.hi;
+                            max-h: 160px + 2 * Tokens.s1;
+                            a11y-label: root.l-city-results;
+                            empty-text: "";
+                            pick(id) => { root.pick-city(id); }
+                        }
+                    }
+
+                    // Chosen city state: row between line hairlines + Change + pending rules sentence
+                    if root.chosen-id >= 0: VerticalLayout {
+                        spacing: 0px;
+                        Rectangle { height: 1px; background: Tokens.line; }
+                        Rectangle {
+                            min-height: 56px;
+                            GridLayout {
+                                padding-left: Tokens.s4;
+                                padding-right: Tokens.s4;
+                                padding-top: Tokens.s2;
+                                padding-bottom: Tokens.s2;
+                                spacing: Tokens.s3;
+                                VerticalLayout {
+                                    row: 0; col: Dir.rtl ? 1 : 0;
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.chosen-name;
+                                        font-family: Tokens.font; font-size: Tokens.t-title; font-weight: Tokens.w-semibold; color: Tokens.text;
+                                        horizontal-alignment: Dir.start; wrap: word-wrap;
+                                    }
+                                    if root.chosen-sub != "": Text {
+                                        text: root.chosen-sub;
+                                        font-family: Tokens.font; font-size: Tokens.t-caption; color: Tokens.text-3;
+                                        horizontal-alignment: Dir.start; wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    row: 0; col: Dir.rtl ? 0 : 1;
+                                    alignment: center;
+                                    Button {
+                                        kind: 0;
+                                        label: root.l-city-change;
+                                        accessible-label: root.chosen-change-a11y;
+                                        clicked => { root.clear-city(); }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Tokens.line; }
+                        Rectangle { height: Tokens.s2; }
+                        Text {
+                            text: root.rules-preview;
+                            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.text-2;
+                            horizontal-alignment: Dir.start; wrap: word-wrap;
+                        }
+                    }
+
+                    // Divider + Mute unmatched toggle
+                    Rectangle { height: Tokens.s5; }
+                    Rectangle { height: 1px; background: Tokens.line; }
+                    Rectangle { height: Tokens.s4; }
+
+                    Toggle {
+                        label: root.l-mute;
+                        note: root.l-mute-note;
+                        on <=> root.mute-unmatched;
+                    }
+
+                    // Save error above actions (if Finish failed)
+                    if root.save-error != "": VerticalLayout {
+                        Rectangle { height: Tokens.s3; }
+                        Text {
+                            text: root.save-error;
+                            font-family: Tokens.font; font-size: Tokens.t-small; color: Tokens.critical;
+                            horizontal-alignment: Dir.start; wrap: word-wrap;
+                        }
+                    }
+
+                    Rectangle { height: Tokens.s5; }
+
+                    // Actions: Back at reading-start, Finish at reading-end
+                    GridLayout {
+                        spacing: Tokens.s3;
+                        HorizontalLayout {
+                            row: 0; col: Dir.rtl ? 1 : 0;
+                            alignment: Dir.rtl ? end : start;
+                            Button {
+                                kind: 0;
+                                label: root.l-back;
+                                enabled: !root.saving;
+                                clicked => { root.go-back(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            row: 0; col: Dir.rtl ? 0 : 1;
+                            alignment: Dir.rtl ? start : end;
+                            Button {
+                                kind: 2;
+                                label: root.saving ? root.l-saving : root.l-finish;
+                                enabled: root.chosen-id >= 0 && !root.saving && !root.catalog-error;
+                                clicked => { root.finish(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

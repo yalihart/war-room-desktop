@@ -44,7 +44,7 @@ jobs:
         if: matrix.platform == 'linux-x64'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libasound2-dev libssl-dev desktop-file-utils
       - name: Build (Windows / Linux)
         if: matrix.platform != 'macos-universal'
         shell: bash

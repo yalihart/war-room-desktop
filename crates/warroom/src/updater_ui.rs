@@ -102,6 +102,7 @@ pub fn early(data: &Path) -> Early {
 fn supervise_and_exit(layout: &Layout, dir: &Path, exe: &Path, page: Option<i32>) -> ! {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let env: Vec<(&str, String)> = page.map(|p| vec![(RESUME_ENV, p.to_string())]).unwrap_or_default();
+    crate::release_instance_lock();
     match install::supervise(layout, exe, &args, &env, Duration::from_secs(install::WATCHDOG_S)) {
         Ok(Some(bad)) => {
             eprintln!("[update] version {bad} did not reach the main window (within {} s): rolled back", install::WATCHDOG_S);
@@ -136,6 +137,7 @@ pub fn relaunch_if_requested() {
     if let Ok(exe) = std::env::current_exe() {
         // The database and sockets of this process are closing; give them a moment before the new one opens them.
         std::thread::sleep(Duration::from_millis(300));
+        crate::release_instance_lock();
         relaunch_and_exit(&exe, Some(page));
     }
 }

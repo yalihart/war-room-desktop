@@ -136,12 +136,11 @@ pub fn unpack(pkg: &Path, out: &Path) -> Result<(PathBuf, PathBuf), InstallError
     } else if name.ends_with(".zip") {
         #[cfg(target_os = "macos")]
         let st = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(pkg).arg(out).status()?;
-        // Windows updater packages are bare executables, so only other Unix systems need `unzip`.
         #[cfg(all(unix, not(target_os = "macos")))]
         let st = Command::new("unzip").arg("-q").arg("-o").arg(pkg).arg("-d").arg(out).status()?;
+        // Windows 10 and later ship bsdtar as tar.exe, which unpacks zip files.
         #[cfg(not(unix))]
-        return Err(InstallError::Unpack("zip packages are not used on Windows".into()));
-        #[cfg(unix)]
+        let st = Command::new("tar").arg("-xf").arg(pkg).arg("-C").arg(out).status()?;
         if !st.success() {
             return Err(InstallError::Unpack("unzip failed".into()));
         }
@@ -267,6 +266,91 @@ fn clear_staged(l: &Layout) {
     remove_any(&l.staged_root());
 }
 
+/// The `sounds/` folder that belongs to an install target: next to the executable on Windows and Linux. A macOS
+/// bundle carries its sounds inside itself (`Contents/MacOS/sounds`), so swapping the bundle swaps them too.
+fn sounds_beside(target: &Path) -> Option<PathBuf> {
+    if target.extension().is_some_and(|e| e == "app") {
+        return None;
+    }
+    target.parent().map(|d| d.join("sounds"))
+}
+
+/// What happened to `sounds/` during a swap, so a rollback can put it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundsSwap {
+    /// The package had no `sounds/`: the installed one was left alone.
+    Untouched,
+    /// The old `sounds/` is now `sounds.prev`.
+    Replaced,
+    /// There was no `sounds/` before; the new one is simply removed on rollback.
+    Added,
+}
+
+/// Put the staged `sounds/` (if the package has one) next to the install target, keeping the old one as `sounds.prev`.
+fn swap_sounds(staged_target: &Path, target: &Path) -> io::Result<SoundsSwap> {
+    let (Some(src), Some(dst)) = (sounds_beside(staged_target), sounds_beside(target)) else { return Ok(SoundsSwap::Untouched) };
+    if !src.is_dir() {
+        return Ok(SoundsSwap::Untouched);
+    }
+    let (new, prev) = (sibling(&dst, ".new"), sibling(&dst, ".prev"));
+    remove_any(&new);
+    copy_tree(&src, &new)?;
+    remove_any(&prev);
+    let had_old = dst.exists();
+    if had_old {
+        if let Err(e) = fs::rename(&dst, &prev) {
+            remove_any(&new);
+            return Err(e);
+        }
+    }
+    if let Err(e) = fs::rename(&new, &dst) {
+        if had_old {
+            let _ = fs::rename(&prev, &dst);
+        }
+        remove_any(&new);
+        return Err(e);
+    }
+    Ok(if had_old { SoundsSwap::Replaced } else { SoundsSwap::Added })
+}
+
+/// Undo `swap_sounds`.
+fn restore_sounds(target: &Path, how: SoundsSwap) {
+    let Some(dst) = sounds_beside(target) else { return };
+    let prev = sibling(&dst, ".prev");
+    match how {
+        SoundsSwap::Untouched => {}
+        SoundsSwap::Added => remove_any(&dst),
+        SoundsSwap::Replaced => {
+            if prev.exists() {
+                remove_any(&dst);
+                let _ = fs::rename(&prev, &dst);
+            }
+        }
+    }
+}
+
+fn sounds_state_path(l: &Layout) -> PathBuf {
+    l.dir.join("sounds-swap.json")
+}
+
+fn record_sounds_swap(l: &Layout, how: SoundsSwap) {
+    let text = match how {
+        SoundsSwap::Untouched => "untouched",
+        SoundsSwap::Replaced => "replaced",
+        SoundsSwap::Added => "added",
+    };
+    let _ = write_json(&sounds_state_path(l), &serde_json::json!({ "sounds": text }));
+}
+
+fn read_sounds_swap(l: &Layout) -> SoundsSwap {
+    let text = fs::read_to_string(sounds_state_path(l)).ok();
+    match text.as_deref().and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok()).and_then(|v| v.get("sounds")?.as_str().map(str::to_string)).as_deref() {
+        Some("replaced") => SoundsSwap::Replaced,
+        Some("added") => SoundsSwap::Added,
+        _ => SoundsSwap::Untouched,
+    }
+}
+
 /// At the very start of a launch: swap in a staged newer version. `now` is epoch seconds.
 pub fn apply(l: &Layout, running_exe: &Path, current: &Version, now: i64) -> Applied {
     let Some(s) = read_staged(l) else { return Applied::Nothing };
@@ -300,6 +384,24 @@ pub fn apply(l: &Layout, running_exe: &Path, current: &Version, now: i64) -> App
         remove_any(&new);
         return Applied::Failed;
     }
+    // The package's sounds/ (with cities/) goes next to the new binary; the old folder stays as sounds.prev until the
+    // new version has started, so a rollback puts both back.
+    let sounds = match swap_sounds(&src, &target) {
+        Ok(how) => how,
+        Err(e) => {
+            eprintln!("[update] could not replace sounds/: {e}; restoring the previous version");
+            let bad = sibling(&target, ".bad");
+            remove_any(&bad);
+            if fs::rename(&target, &bad).is_ok() && fs::rename(&prev, &target).is_ok() {
+                remove_any(&bad);
+            } else {
+                let _ = fs::rename(&bad, &target);
+            }
+            clear_staged(l);
+            return Applied::Failed;
+        }
+    };
+    record_sounds_swap(l, sounds);
     let from = current.to_string();
     // Without boot.json the new version would count as confirmed and never be watched, so a failed write undoes the swap.
     if let Err(e) = write_json(
@@ -316,6 +418,7 @@ pub fn apply(l: &Layout, running_exe: &Path, current: &Version, now: i64) -> App
                 remove_any(&bad);
             }
         }
+        restore_sounds(&target, sounds);
         let _ = fs::remove_file(l.boot_json());
         clear_staged(l);
         return Applied::Failed;
@@ -427,6 +530,8 @@ pub fn rollback(l: &Layout, running_exe: &Path) -> Result<(), InstallError> {
         let _ = fs::rename(&bad, &target);
         return Err(e.into());
     }
+    restore_sounds(&target, read_sounds_swap(l));
+    let _ = fs::remove_file(sounds_state_path(l));
     let _ = fs::remove_file(l.boot_json());
     Ok(())
 }
@@ -658,6 +763,68 @@ mod tests {
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(r, Applied::Failed);
         assert_eq!(fs::read(&exe).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn stage_with_sounds(l: &Layout, ver: &str, body: &[u8], sound: &[u8]) {
+        let dir = l.staged_root().join(ver);
+        fs::create_dir_all(dir.join("sounds/cities")).unwrap();
+        fs::write(dir.join("warroom"), body).unwrap();
+        fs::write(dir.join("sounds/early_warning.mp3"), sound).unwrap();
+        fs::write(dir.join("sounds/cities/1.mp3"), b"city").unwrap();
+        write_json(&l.staged_json(), &serde_json::json!({"version": ver, "rel": "warroom"})).unwrap();
+    }
+
+    #[test]
+    fn a_package_with_sounds_replaces_the_sounds_folder_and_keeps_the_old_one() {
+        let d = tmp("sounds");
+        let exe = d.join("warroom");
+        fs::write(&exe, b"old").unwrap();
+        fs::create_dir_all(d.join("sounds")).unwrap();
+        fs::write(d.join("sounds/threat0.mp3"), b"old-threat").unwrap();
+        let l = Layout::new(d.join("updates"));
+        stage_with_sounds(&l, "2.0.0", b"new", b"early");
+        assert!(matches!(apply(&l, &exe, &v("1.0.0"), 1), Applied::Swapped { .. }));
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_eq!(fs::read(d.join("sounds/early_warning.mp3")).unwrap(), b"early");
+        assert_eq!(fs::read(d.join("sounds/cities/1.mp3")).unwrap(), b"city");
+        assert!(!d.join("sounds/threat0.mp3").exists(), "the old folder is replaced as a whole");
+        assert_eq!(fs::read(d.join("sounds.prev/threat0.mp3")).unwrap(), b"old-threat", "kept until the new version starts");
+        // The new version fails to start: both the binary and sounds/ go back.
+        rollback(&l, &exe).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        assert_eq!(fs::read(d.join("sounds/threat0.mp3")).unwrap(), b"old-threat");
+        assert!(!d.join("sounds/early_warning.mp3").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_package_without_sounds_leaves_the_installed_sounds_alone() {
+        let d = tmp("nosounds");
+        let exe = d.join("warroom");
+        fs::write(&exe, b"old").unwrap();
+        fs::create_dir_all(d.join("sounds")).unwrap();
+        fs::write(d.join("sounds/threat0.mp3"), b"keep").unwrap();
+        let l = Layout::new(d.join("updates"));
+        stage_fake(&l, "2.0.0", b"new");
+        assert!(matches!(apply(&l, &exe, &v("1.0.0"), 1), Applied::Swapped { .. }));
+        assert_eq!(fs::read(d.join("sounds/threat0.mp3")).unwrap(), b"keep");
+        rollback(&l, &exe).unwrap();
+        assert_eq!(fs::read(d.join("sounds/threat0.mp3")).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sounds_are_added_when_there_were_none_and_removed_again_on_rollback() {
+        let d = tmp("addsounds");
+        let exe = d.join("warroom");
+        fs::write(&exe, b"old").unwrap();
+        let l = Layout::new(d.join("updates"));
+        stage_with_sounds(&l, "2.0.0", b"new", b"early");
+        assert!(matches!(apply(&l, &exe, &v("1.0.0"), 1), Applied::Swapped { .. }));
+        assert!(d.join("sounds/early_warning.mp3").exists());
+        rollback(&l, &exe).unwrap();
+        assert!(!d.join("sounds").exists());
         let _ = fs::remove_dir_all(&d);
     }
 }

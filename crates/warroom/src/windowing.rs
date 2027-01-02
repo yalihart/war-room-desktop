@@ -280,6 +280,13 @@ impl Instance {
         }
     }
 
+    /// Give up the single-copy lock before this process starts the next copy and waits for it (the update
+    /// supervisor). The lock file closes on exit anyway, but a supervisor stays alive while the new copy starts, and
+    /// the new copy would otherwise find the lock taken, ask the old copy to show itself, and exit.
+    pub fn release(self) {
+        let _ = self._lock.unlock();
+    }
+
     /// True once when another start asked for the window.
     pub fn show_requested(&self) -> bool {
         self.request.exists() && std::fs::remove_file(&self.request).is_ok()

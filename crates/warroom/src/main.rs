@@ -36,6 +36,7 @@ mod ops;
 mod wslog_ui;
 mod windowing;
 mod awake;
+mod bundled_sounds;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -68,6 +69,22 @@ fn main() {
     }
 }
 
+thread_local! {
+    /// The single-copy lock, kept until exit or until this process starts the next copy (updater_ui releases it).
+    static INSTANCE: std::cell::OnceCell<std::cell::RefCell<Option<windowing::Instance>>> = const { std::cell::OnceCell::new() };
+}
+
+/// Release the single-copy lock so a copy this process starts can take it.
+pub fn release_instance_lock() {
+    INSTANCE.with(|c| {
+        if let Some(slot) = c.get() {
+            if let Some(i) = slot.borrow_mut().take() {
+                i.release();
+            }
+        }
+    });
+}
+
 fn run() -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -75,9 +92,16 @@ fn run() -> Result<(), String> {
     let _ = std::fs::create_dir_all(&data);
     // One copy only. A second start asks the running one to show its window and ends here. (The wait covers a
     // copy that is just ending: the restart after an update or a crash.)
-    let Some(instance) = windowing::Instance::acquire(&data, Duration::from_secs(4)) else {
-        return Ok(());
+    // A copy started by the update supervisor of an older version (0.1.0, emergency.1 to .4) finds that old copy still
+    // running and holding the single-copy lock while it watches this start. That lock is not a second user start:
+    // take the lock if it is free, otherwise carry on without it.
+    let supervised = std::env::var_os("WARROOM_SUPERVISED").is_some();
+    let instance = match windowing::Instance::acquire(&data, Duration::from_secs(4)) {
+        Some(i) => Some(i),
+        None if supervised => None,
+        None => return Ok(()),
     };
+    INSTANCE.with(|c| { let _ = c.set(std::cell::RefCell::new(instance)); });
     // A staged update is swapped in (and started) before anything else opens; a bad one is rolled back.
     let early = updater_ui::early(&data);
     // One-time move of the old default sounds to the voice clips (settings and the seed rules), before either is used.
@@ -124,7 +148,19 @@ fn run() -> Result<(), String> {
     let blocked = !boot_error.is_empty();
 
     let db = Db::open(&data.join("history.db"));
-    let sounds = find_dir(&sound_candidates(&exe_dir));
+    // An older updater swaps only the binary, so sounds/ may be from an older version: write the clips built into this
+    // executable that are missing or outdated. If the folder cannot be written, they play from memory instead.
+    let mut sounds = find_dir(&sound_candidates(&exe_dir));
+    {
+        let target = sounds.clone().unwrap_or_else(|| exe_dir.join("sounds"));
+        let healed = bundled_sounds::heal(&target);
+        if sounds.is_none() && target.is_dir() {
+            sounds = Some(target.clone());
+        }
+        if !healed.written.is_empty() || !healed.failed.is_empty() {
+            eprintln!("[sounds] built-in clips written: {:?}; not writable (played from memory): {:?}", healed.written, healed.failed);
+        }
+    }
     // The connection log: a bounded ring, fed off the hot path, read only by the log window.
     let (ws_recorder, ws_shared) = wslog::start();
     let runtime = if blocked {
@@ -1268,7 +1304,7 @@ fn run() -> Result<(), String> {
     let _health_timer = wire_health(&ui, settings_ui.clone(), lang.clone(), audio.clone(), cmd.clone(), data.clone(), view.is_some());
     let _updater_timer = updater_ui::wire(&ui, &data, lang.clone(), settings_ui.borrow().auto_update, view.clone());
     let _ops_timer = wire_ops(&ui, settings_ui.clone(), lang.clone(), rules_ctl.clone(), data.clone(), view.is_some());
-    let _window_timer = wire_window(&ui, &data, settings_ui.clone(), lang.clone(), instance);
+    let _window_timer = wire_window(&ui, &data, settings_ui.clone(), lang.clone());
     // Developer aid: WARROOM_SNAPSHOT=<file.png> saves a picture of the window as the app drew it, a few seconds
     // after the start and then every 5 s (no screen capture, nothing brought to the front).
     let _snapshot_timer = std::env::var("WARROOM_SNAPSHOT").ok().map(|path| {
@@ -1972,7 +2008,7 @@ fn wire_health(
 
 /// The window's place on the monitors: restored at start, remembered while running, rescued when its monitor goes,
 /// the Displays settings, wall mode, and the "show yourself" request of a second start. One 1 s timer.
-fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell<Lang>>, instance: windowing::Instance) -> Timer {
+fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, lang: Rc<RefCell<Lang>>) -> Timer {
     // what wall mode replaced, to go back to
     let before_wall: Rc<RefCell<Option<windowing::Saved>>> = Rc::new(RefCell::new(None));
 
@@ -2044,7 +2080,7 @@ fn wire_window(ui: &AppWindow, data: &Path, settings: Rc<RefCell<AppSettings>>, 
             }
             return;
         }
-        if instance.show_requested() {
+        if INSTANCE.with(|c| c.get().and_then(|s| s.borrow().as_ref().map(|i| i.show_requested())).unwrap_or(false)) {
             ui.window().set_minimized(false);
             focus::raise(ui.window());
         }

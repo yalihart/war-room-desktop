@@ -2272,6 +2272,7 @@ mod tests {
             repeat_until_ack: false,
             volume: 1.0,
             announce_cities: false,
+            event_over_sound: true,
         };
         let t = ThreatKind::RedAlert;
         assert_eq!(earlier_match(&[rule(&[5], &[])], t, 5, 1), (true, false), "place mode");

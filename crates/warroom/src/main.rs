@@ -2752,6 +2752,7 @@ fn apply_form(ui: &AppWindow, rule: &mut PriorityRule) {
     rule.focus_window = ui.get_rule_focus();
     rule.play_sound = ui.get_rule_sound();
     rule.announce_cities = ui.get_rule_announce();
+    rule.event_over_sound = ui.get_rule_event_over_sound();
     rule.repeat_until_ack = ui.get_rule_repeat_ack();
     // the sound sequence; its first step is the rule's sound
     let steps = steps_from_ui(ui);
@@ -2792,6 +2793,7 @@ fn load_rule_into(ui: &AppWindow, rules: &[PriorityRule], id: &str, _lang: Lang)
     ui.set_rule_focus(rule.focus_window);
     ui.set_rule_sound(rule.play_sound);
     ui.set_rule_announce(rule.announce_cities);
+    ui.set_rule_event_over_sound(rule.event_over_sound);
     ui.set_rule_repeat_ack(rule.repeat_until_ack);
     let sound = rule.sound_asset.clone().unwrap_or_default();
     ui.set_rule_sound_id(sound.clone().into());

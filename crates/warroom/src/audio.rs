@@ -311,9 +311,8 @@ fn append_steps(player: &Player, dir: &Path, steps: &[SoundPlay]) -> bool {
         if step.sound_id == SOUND_SILENT {
             continue;
         }
-        let Some(path) = resolve_sound(dir, &step.sound_id) else { continue };
         for _ in 0..step.repeat.max(1) {
-            let Some(dec) = File::open(&path).ok().and_then(|f| Decoder::try_from(f).ok()) else { break };
+            let Some(dec) = load_step(dir, &step.sound_id) else { break };
             player.append(dec.delay(gap));
             gap = Duration::ZERO;
             queued = true;
@@ -321,6 +320,24 @@ fn append_steps(player: &Player, dir: &Path, steps: &[SoundPlay]) -> bool {
         gap = Duration::from_secs(u64::from(step.pause_s));
     }
     queued
+}
+
+/// Decodes a sound without opening a device. The event-ended voice falls back to the all-clear tone
+/// when its file is missing or cannot be decoded.
+fn load_step(dir: &Path, id: &str) -> Option<Decoder<std::io::BufReader<File>>> {
+    let open = |id: &str| {
+        let path = resolve_sound(dir, id)?;
+        let file = File::open(path).ok()?;
+        Decoder::try_from(file).ok()
+    };
+    open(id).or_else(|| {
+        if id == warroom_core::sounds::EVENT_ENDED {
+            eprintln!("warroom: event-ended voice clip could not be loaded; using the all-clear tone");
+            open(warroom_core::sounds::CLEAR_TONE)
+        } else {
+            None
+        }
+    })
 }
 
 fn resolve_sound(dir: &Path, id: &str) -> Option<PathBuf> {
@@ -387,5 +404,39 @@ mod tests {
         }
         ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!("OPEN device open + 2 players: median {:.1} ms, max {:.1} ms", ms[3], ms[6]);
+    }
+
+    #[test]
+    fn event_ended_clip_decodes_and_falls_back_to_the_clear_tone() {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds");
+        assert_eq!(
+            resolve_sound(&bundled, warroom_core::sounds::EVENT_ENDED),
+            Some(bundled.join("event_ended.mp3"))
+        );
+        let clip = load_step(&bundled, "event_ended").expect("bundled voice clip decodes");
+        let clip_rate = clip.sample_rate();
+        let clip_channels = clip.channels();
+        let clip_len = clip.count();
+
+        let dir = std::env::temp_dir().join(format!("warroom-event-ended-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(bundled.join("clear.mp3"), dir.join("clear.mp3")).unwrap();
+        let tone = load_step(&dir, "clear").expect("clear tone decodes");
+        let tone_rate = tone.sample_rate();
+        let tone_channels = tone.channels();
+        let tone_len = tone.count();
+        assert_ne!(
+            (clip_rate, clip_channels, clip_len),
+            (tone_rate, tone_channels, tone_len)
+        );
+
+        // Missing voice clip -> the all-clear tone.
+        assert_eq!(load_step(&dir, "event_ended").unwrap().count(), tone_len);
+        // Unreadable voice clip -> the all-clear tone.
+        std::fs::write(dir.join("event_ended.mp3"), b"not an audio file").unwrap();
+        assert_eq!(load_step(&dir, "event_ended").unwrap().count(), tone_len);
+        // Other missing sounds do not fall back.
+        assert!(load_step(&dir, "threat0").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

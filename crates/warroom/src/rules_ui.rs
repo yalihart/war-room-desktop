@@ -310,6 +310,7 @@ pub fn new_rule(id: String) -> PriorityRule {
         repeat_until_ack: false,
         volume: 1.0,
         announce_cities: false,
+        event_over_sound: true,
     }
 }
 

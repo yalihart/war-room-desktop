@@ -19,7 +19,10 @@ use warroom_persist::{Db, DbMode};
 use crate::audio::{city_clips, AudioCmd};
 
 pub enum Cmd {
+    /// Simulator frames.
     Frame(String),
+    /// Frames received from the direct feed or the relay.
+    LiveFrame(String),
     Rules(Vec<PriorityRule>),
     Settings(EngineSettings),
     Ack(String),
@@ -246,9 +249,18 @@ fn alert_loop(
             let log_path = log_path.clone();
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match cmd {
                 Cmd::Shutdown => false,
-                Cmd::Frame(text) => {
+                cmd @ (Cmd::Frame(_) | Cmd::LiveFrame(_)) => {
+                    let (text, live) = match cmd {
+                        Cmd::LiveFrame(text) => (text, true),
+                        Cmd::Frame(text) => (text, false),
+                        _ => unreachable!(),
+                    };
                     match warroom_core::parse_frame(&text, now) {
-                        FrameOutcome::Alert(draft) => handle_draft(
+                        FrameOutcome::Alert(draft) => {
+                            let voice = live
+                                && draft.threat == ThreatKind::AllClear
+                                && !warroom_core::sounds::frame_marked_test(&text);
+                            handle_draft(
                             &mut pipeline,
                             draft,
                             now,
@@ -260,7 +272,9 @@ fn alert_loop(
                             &log_path,
                             &mut publisher,
                             log_flags,
-                        ),
+                            voice,
+                            )
+                        }
                         FrameOutcome::Bad { reason } => {
                             pipeline.note_frame_bad(&reason);
                             publisher.mark();
@@ -389,11 +403,13 @@ fn handle_draft(
     log_path: &Path,
     publisher: &mut Publisher,
     log_flags: (bool, bool),
+    voice: bool,
 ) {
-    let Some(outcome) = pipeline.ingest_draft(draft, now) else {
+    let Some(mut outcome) = pipeline.ingest_draft(draft, now) else {
         publisher.mark();
         return;
     };
+    select_live_voice(&mut outcome, voice);
     if db.insert_alert(&outcome.alert.to_row()).is_err() {
         pipeline.note_db_failure();
     }
@@ -421,6 +437,13 @@ fn handle_draft(
         }
     }
     publisher.mark();
+}
+
+fn select_live_voice(outcome: &mut IngestOutcome, live: bool) {
+    let d = &mut outcome.decision;
+    if d.play_sound && d.sequence.is_empty() {
+        d.sound_id = warroom_core::sounds::live_alert_sound(&outcome.alert, &d.sound_id, live);
+    }
 }
 
 fn dispatch_audio(audio: &Sender<AudioCmd>, sounds: &Option<PathBuf>, outcome: &IngestOutcome) {
@@ -809,5 +832,402 @@ mod tests {
         assert_eq!(view.history_rev, history);
         view.touch_history();
         assert!(view.history_rev > history);
+    }
+
+    fn event_over_pipeline() -> Pipeline {
+        let cities = CityIndex::from_json(
+            r#"{"cities":{
+                "חיפה":{"id":1,"he":"חיפה","en":"Haifa","area":1,"countdown":30,"lat":32.8,"lng":34.99},
+                "אשדוד":{"id":2,"he":"אשדוד","en":"Ashdod","area":2,"countdown":45,"lat":31.8,"lng":34.65}
+            },"areas":{}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let rules = warroom_core::load_rules(
+            br#"[{"id":"mine","name":"mine","enabled":true,"cityIds":[1],"threatKinds":["redAlert"]}]"#,
+        );
+        let settings = EngineSettings {
+            silent_exit: false,
+            all_clear_volume: 0.5,
+            master_volume: 0.8,
+            ..EngineSettings::default()
+        };
+        Pipeline::new(cities, rules, settings)
+    }
+
+    /// Receives audio commands on a channel only; never opens an audio device.
+    fn clear_sound(p: &mut Pipeline, raw: &str, live: bool, now: i64) -> Option<String> {
+        let FrameOutcome::Alert(draft) = warroom_core::parse_frame(raw, now) else {
+            return None;
+        };
+        let voice = live
+            && draft.threat == ThreatKind::AllClear
+            && !warroom_core::sounds::frame_marked_test(raw);
+        let mut outcome = p.ingest_draft(draft, now)?;
+        select_live_voice(&mut outcome, voice);
+        let (tx, rx) = std::sync::mpsc::channel();
+        dispatch_audio(&tx, &None, &outcome);
+        match rx.try_recv() {
+            Ok(AudioCmd::Play { steps, volume, repeat, .. }) => {
+                if steps[0].sound_id == warroom_core::sounds::EVENT_ENDED {
+                    assert_eq!(steps.len(), 1);
+                    assert_eq!(steps[0].repeat, 1);
+                    assert!((volume - 0.4).abs() < 0.001);
+                    assert!(!repeat);
+                }
+                Some(steps[0].sound_id.clone())
+            }
+            Ok(_) => panic!("unexpected audio command"),
+            Err(_) => None,
+        }
+    }
+
+    #[test]
+    fn live_event_ended_replaces_the_clear_tone_with_the_voice_clip_once() {
+        for raw in [
+            r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"n1","time":100,"instructionType":1,"citiesIds":[1]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"n2","time":100,"titleHe":"האירוע הסתיים","cities":["חיפה"]}}"#,
+        ] {
+            let mut p = event_over_pipeline();
+            // Direct and relay deliver the same frame; the second copy stays silent.
+            assert_eq!(clear_sound(&mut p, raw, true, 1_000).as_deref(), Some("event_ended"));
+            assert_eq!(clear_sound(&mut p, raw, true, 1_100), None);
+        }
+    }
+
+    #[test]
+    fn other_messages_tests_and_unmatched_places_do_not_play_the_event_ended_voice() {
+        let mut p = event_over_pipeline();
+        let others = [
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":100,"instructionType":0,"titleHe":"האירוע הסתיים","citiesIds":[1]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":101,"titleHe":"בדקות הקרובות","cities":["חיפה"]}}"#,
+            r#"{"type":"ALERT","data":{"time":102,"threat":0,"cities":["חיפה"]}}"#,
+            r#"{"type":"ALERT","data":{"time":103,"threat":2,"cities":["חיפה"]}}"#,
+            r#"{"type":"ALERT","data":{"time":104,"threat":5,"cities":["חיפה"]}}"#,
+            r#"{"type":"ALERT","data":{"time":105,"threat":7,"cities":["חיפה"]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":106,"instructionType":1,"isDrill":true,"citiesIds":[1]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":107,"instructionType":1,"isTest":true,"citiesIds":[1]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"sim-1","time":108,"instructionType":1,"citiesIds":[1]}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":109,"instructionType":1}}"#,
+            r#"{"type":"SYSTEM_MESSAGE","data":{"time":110,"instructionType":9,"citiesIds":[1]}}"#,
+            r#"{"type":"WARROOM_RELAY_STATUS","v":1,"upstream_connected":true,"server_time":1}"#,
+            r#"{"type":"WARROOM_RELAY_STATUS","data":{"instructionType":1,"citiesIds":[1]}}"#,
+            "pong",
+        ];
+        for raw in others {
+            assert_ne!(
+                clear_sound(&mut p, raw, true, 1_000).as_deref(),
+                Some("event_ended"),
+                "{raw}"
+            );
+        }
+        let real = r#"{"type":"SYSTEM_MESSAGE","data":{"time":200,"instructionType":1,"citiesIds":[1]}}"#;
+        assert_eq!(clear_sound(&mut p, real, false, 1_000).as_deref(), Some("clear"));
+
+        let nationwide = r#"{"type":"SYSTEM_MESSAGE","data":{"time":250,"instructionType":1,"cities":["רחבי הארץ"]}}"#;
+        assert_eq!(clear_sound(&mut p, nationwide, true, 1_000).as_deref(), Some("event_ended"));
+
+        let elsewhere = r#"{"type":"SYSTEM_MESSAGE","data":{"time":300,"instructionType":1,"citiesIds":[2]}}"#;
+        assert_eq!(clear_sound(&mut p, elsewhere, true, 1_000), None);
+
+        let mut muted = event_over_pipeline();
+        muted.set_settings(EngineSettings {
+            globally_muted: true,
+            silent_exit: false,
+            ..EngineSettings::default()
+        });
+        assert_eq!(clear_sound(&mut muted, real, true, 1_000), None);
+    }
+}
+
+#[cfg(test)]
+mod verification {
+    use super::*;
+    use std::sync::mpsc::{channel, sync_channel, Receiver};
+
+    struct Harness {
+        tx: Sender<Cmd>,
+        audio: Option<Receiver<AudioCmd>>,
+        view: Arc<Mutex<ViewState>>,
+        join: Option<std::thread::JoinHandle<()>>,
+        n: u64,
+    }
+
+    fn cities() -> CityIndex {
+        CityIndex::bundled(crate::assets::CITIES_JSON).unwrap()
+    }
+
+    fn start(rules: Vec<PriorityRule>, settings: &AppSettings, external: Option<Sender<AudioCmd>>) -> Harness {
+        let (tx, rx) = channel::<Cmd>();
+        let (own_tx, own_rx) = channel::<AudioCmd>();
+        let (audio_tx, audio) = match external {
+            Some(s) => (s, None),
+            None => (own_tx, Some(own_rx)),
+        };
+        let view = Arc::new(Mutex::new(ViewState::new(true, settings)));
+        let v = view.clone();
+        let engine = settings.engine();
+        let (ext, _ext_rx) = sync_channel(1024);
+        let join = std::thread::spawn(move || {
+            alert_loop(
+                rx,
+                v,
+                audio_tx,
+                ext,
+                cities(),
+                rules,
+                engine,
+                Db::memory(),
+                None,
+                std::env::temp_dir().join("warroom-verification-unused.log"),
+            );
+        });
+        // Keep the extension receiver alive until the loop ends.
+        EXT.with(|e| e.borrow_mut().push(_ext_rx));
+        Harness { tx, audio, view, join: Some(join), n: 0 }
+    }
+
+    thread_local! {
+        static EXT: std::cell::RefCell<Vec<Receiver<warroom_core::AlertSummary>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    impl Harness {
+        fn frame(&self, raw: &str) {
+            self.tx.send(Cmd::LiveFrame(raw.to_string())).unwrap();
+        }
+
+        fn barrier(&mut self) {
+            self.n += 1;
+            let token = format!("verification-barrier-{}", self.n);
+            self.tx.send(Cmd::Conn { state: 3, backoff_ms: 0, detail: token.clone(), source: None, relay_source_down: false }).unwrap();
+            let t = Instant::now();
+            while self.view.lock().unwrap().conn_detail != token {
+                assert!(t.elapsed() < Duration::from_secs(10), "runtime did not finish the frame");
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+
+        fn take_audio(&self) -> Vec<String> {
+            let mut out = Vec::new();
+            if let Some(rx) = &self.audio {
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        AudioCmd::Play { steps, priority, volume, repeat } => {
+                            let ids: Vec<String> = steps.iter().map(|s| s.sound_id.clone()).collect();
+                            out.push(format!("play {} priority={} volume={:.2} repeat={}", ids.join("+"), priority.as_str(), volume, repeat));
+                        }
+                        AudioCmd::Announce { files, .. } => out.push(format!("announce {}", files.len())),
+                        _ => out.push("other".into()),
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let _ = self.tx.send(Cmd::Shutdown);
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+
+    fn dir() -> Option<PathBuf> {
+        std::env::var_os("WARROOM_VERIFY_DIR").map(PathBuf::from)
+    }
+
+    fn rules(city: &[i64], areas: &[i64]) -> Vec<PriorityRule> {
+        let v = serde_json::json!([{
+            "id": "mine", "name": "mine", "enabled": true,
+            "cityIds": city, "areaCodes": areas,
+            "priority": "high", "popup": true, "focusWindow": true, "playSound": true
+        }]);
+        warroom_core::load_rules(&serde_json::to_vec(&v).unwrap())
+    }
+
+    fn audible() -> AppSettings {
+        AppSettings {
+            muted: false,
+            silent_exit: false,
+            auto_update: false,
+            file_log: false,
+            all_clear_volume: 0.5,
+            master_volume: 0.8,
+            ..AppSettings::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "verification replay; needs WARROOM_VERIFY_DIR"]
+    fn replay_captured_frames() {
+        let Some(dir) = dir() else { return };
+        let frames: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(dir.join("replay-frames.json")).unwrap()).unwrap();
+        let mut off = rules(&[788, 722, 566, 742], &[]);
+        let mut off_json = serde_json::to_value(&off).unwrap();
+        for r in off_json.as_array_mut().unwrap() {
+            r["eventOverSound"] = serde_json::json!(false);
+        }
+        off = warroom_core::load_rules(&serde_json::to_vec(&off_json).unwrap());
+        let mut muted = audible();
+        muted.muted = true;
+        let scenarios: Vec<(&str, Vec<PriorityRule>, AppSettings)> = vec![
+            ("named-city", rules(&[788, 722, 566, 742], &[]), audible()),
+            ("area-only", rules(&[], &[7, 11, 18]), audible()),
+            ("unmatched", rules(&[4], &[]), audible()),
+            ("nationwide-rule-only", warroom_core::seed_rules(), audible()),
+            ("toggle-off", off, audible()),
+            ("global-mute", rules(&[788, 722, 566, 742], &[]), muted),
+        ];
+        let outdir = PathBuf::from(std::env::var_os("WARROOM_VERIFY_OUT").unwrap());
+        std::fs::create_dir_all(&outdir).unwrap();
+        for (name, rs, settings) in scenarios {
+            let mut h = start(rs, &settings, None);
+            let mut lines = Vec::new();
+            let mut last_dup = 0;
+            for (i, f) in frames.iter().enumerate() {
+                let raw = f["raw"].as_str().unwrap();
+                h.frame(raw);
+                h.barrier();
+                let audio = h.take_audio();
+                let parsed = match warroom_core::parse_frame(raw, 0) {
+                    FrameOutcome::Alert(d) => d.threat.as_str().to_string(),
+                    FrameOutcome::Ignore { .. } => "ignored".to_string(),
+                    FrameOutcome::Bad { .. } => "bad".to_string(),
+                };
+                let v = h.view.lock().unwrap();
+                let mut board: Vec<String> = v.active.iter().map(|c| format!("{}:{:?}:{}", c.city_id, c.threat, c.cleared_at_ms.is_some())).collect();
+                board.sort();
+                let popups: Vec<String> = v.popups.iter().map(|a| format!("{}:{:?}", a.notification_id.as_deref().unwrap_or("-"), a.threat)).collect();
+                let row = serde_json::json!({
+                    "i": i,
+                    "source": f["source"],
+                    "kind": f["kind"],
+                    "parsed": parsed,
+                    "duplicate": v.diag.duplicates > last_dup,
+                    "acted": v.diag.acted,
+                    "duplicates": v.diag.duplicates,
+                    "lastDecision": v.diag.last_decision,
+                    "audio": audio,
+                    "popups": popups,
+                    "focusGen": v.focus_gen,
+                    "boardSize": board.len(),
+                    "boardCleared": v.active.iter().filter(|c| c.cleared_at_ms.is_some()).count(),
+                    "board": board.join(";"),
+                });
+                last_dup = v.diag.duplicates;
+                lines.push(row.to_string());
+            }
+            std::fs::write(outdir.join(format!("{name}.jsonl")), lines.join("\n") + "\n").unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "verification migration; needs WARROOM_VERIFY_DIR"]
+    fn migration_files() {
+        let Some(dir) = dir() else { return };
+        let settings_path = dir.join("emergency1-settings/settings.json");
+        let rules_path = dir.join("emergency1-settings/rules.json");
+        if env!("CARGO_PKG_VERSION") == "0.1.1-emergency.1" {
+            let mut settings = audible();
+            settings.lang = warroom_core::Lang::He;
+            settings.feed_source_order = warroom_core::FeedSourceOrder::RelayPrimary;
+            let mut rs = rules(&[788, 566], &[]);
+            let area = rules_area();
+            rs.extend(area);
+            std::fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+            std::fs::write(&rules_path, crate::rules_ui::file_bytes(&rs)).unwrap();
+            println!("wrote {} rules with {}", rs.len(), env!("CARGO_PKG_VERSION"));
+        } else {
+            let old_rules: serde_json::Value = serde_json::from_slice(&std::fs::read(&rules_path).unwrap()).unwrap();
+            let loaded = crate::load_rules(rules_path.parent().unwrap());
+            let mut settings_bytes = std::fs::read(&settings_path).unwrap();
+            if let Some(m) = AppSettings::migrate(&settings_bytes) {
+                settings_bytes = m;
+            }
+            let settings = AppSettings::load(&settings_bytes);
+            assert_eq!(loaded.len(), old_rules.as_array().unwrap().len());
+            for old in old_rules.as_array().unwrap() {
+                assert!(old.get("eventOverSound").is_none(), "emergency.1 file must not have the new field");
+                let r = loaded.iter().find(|r| r.id == old["id"].as_str().unwrap()).expect("rule lost");
+                let mut new = r.to_value();
+                assert_eq!(new["eventOverSound"], serde_json::json!(true));
+                new.as_object_mut().unwrap().remove("eventOverSound");
+                assert_eq!(&new, old, "rule changed");
+                println!("rule {} loaded; unchanged except eventOverSound=true", r.id);
+            }
+            assert_eq!(settings.feed_source_order, warroom_core::FeedSourceOrder::RelayPrimary);
+            assert_eq!(settings.lang, warroom_core::Lang::He);
+            assert!(!settings.silent_exit);
+            assert_eq!(serde_json::to_value(&settings).unwrap(), serde_json::from_slice::<serde_json::Value>(&std::fs::read(&settings_path).unwrap()).unwrap());
+            println!("settings loaded unchanged by {}", env!("CARGO_PKG_VERSION"));
+        }
+    }
+
+    fn rules_area() -> Vec<PriorityRule> {
+        let v = serde_json::json!([{
+            "id": "area", "name": "area", "enabled": false,
+            "areaCodes": [11], "threatKinds": ["redAlert"],
+            "priority": "critical", "popup": true, "playSound": true,
+            "soundAsset": "threat0", "soundRepeat": 2, "announceCities": true
+        }]);
+        warroom_core::load_rules(&serde_json::to_vec(&v).unwrap())
+            .into_iter()
+            .filter(|r| r.id == "area")
+            .collect()
+    }
+
+    #[test]
+    fn alerts_are_delivered_while_a_mock_audio_sink_blocks_on_the_event_ended_clip() {
+        let (audio_tx, audio_rx) = channel::<AudioCmd>();
+        let (started_tx, started_rx) = channel::<String>();
+        let (release_tx, release_rx) = channel::<()>();
+        let (played_tx, played_rx) = channel::<String>();
+        let sink = std::thread::spawn(move || {
+            if let Ok(AudioCmd::Play { steps, .. }) = audio_rx.recv() {
+                started_tx.send(steps[0].sound_id.clone()).unwrap();
+                // A slow sink: blocks until the test releases it.
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            }
+            while let Ok(cmd) = audio_rx.recv() {
+                if let AudioCmd::Play { steps, .. } = cmd {
+                    let _ = played_tx.send(steps[0].sound_id.clone());
+                }
+            }
+        });
+        let h = start(rules(&[788, 566], &[]), &audible(), Some(audio_tx));
+        let clear = r#"{"type":"SYSTEM_MESSAGE","data":{"notificationId":"clear-1","time":1798850856,"instructionType":1,"citiesIds":[788]}}"#;
+        h.frame(clear);
+        let first = started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        println!("sink blocked on {first}");
+        assert_eq!(first, "event_ended");
+
+        let mut samples = Vec::new();
+        for i in 1..=5 {
+            let raw = format!(r#"{{"type":"ALERT","data":{{"notificationId":"alert-{i}","time":{},"threat":0,"isDrill":false,"cities":["יבנה"]}}}}"#, 1798850900 + i);
+            let t = Instant::now();
+            h.frame(&raw);
+            loop {
+                let found = h.view.lock().unwrap().popups.iter().any(|a| a.notification_id.as_deref() == Some(format!("alert-{i}").as_str()));
+                if found {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(2), "alert {i} was blocked by the audio sink");
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            samples.push(t.elapsed());
+        }
+        println!("alert delivery while sink blocked: {:?}", samples);
+        for s in &samples {
+            assert!(*s < Duration::from_millis(500), "slow delivery: {s:?}");
+        }
+        release_tx.send(()).unwrap();
+        for _ in 0..5 {
+            played_rx.recv_timeout(Duration::from_secs(5)).expect("queued alert sound");
+        }
+        drop(h);
+        let _ = sink.join();
     }
 }

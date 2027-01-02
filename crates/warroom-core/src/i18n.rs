@@ -202,6 +202,7 @@ catalog! {
     ("rules.focus", "Bring the window to the front", "הבאת החלון לקדמת המסך"),
     ("rules.sound", "Play a sound", "השמעת צליל"),
     ("rules.announce", "Read place names aloud", "הקראת שמות המקומות"),
+    ("rules.event_over_sound", "Event-over sound", "צליל סיום אירוע"),
     ("rules.sound_id", "Sound", "צליל"),
     ("rules.volume", "Volume", "עוצמה"),
     ("rules.cities", "Only these places", "רק המקומות האלה"),

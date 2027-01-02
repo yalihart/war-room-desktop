@@ -823,7 +823,7 @@ async fn connect_source_once(
                     }
                     if !handled_relay_status {
                         // Alert fast path: send text frames straight to the alert thread without waiting on health logic.
-                        let _ = tx.send(Cmd::Frame(text.to_string()));
+                        let _ = tx.send(Cmd::LiveFrame(text.to_string()));
                     }
                 }
                 if !handled_relay_status && matches!(msg, Some(Ok(_))) {
@@ -1615,7 +1615,7 @@ mod tests {
                         *state = s;
                         *rsd = relay_source_down;
                     }
-                    Cmd::Frame(raw) => {
+                    Cmd::LiveFrame(raw) => {
                         if raw.contains("WARROOM_RELAY_STATUS") {
                             *saw_st = true;
                         }

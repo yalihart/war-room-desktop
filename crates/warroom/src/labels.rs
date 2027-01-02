@@ -104,6 +104,7 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
     l.set_pri_low(tr(lang, "pri.low").into());
     l.set_pri_medium(tr(lang, "pri.medium").into());
     l.set_rules_announce(tr(lang, "rules.announce").into());
+    l.set_rules_event_over_sound(tr(lang, "rules.event_over_sound").into());
     l.set_rules_areas(tr(lang, "rules.areas").into());
     l.set_rules_by_city(tr(lang, "rules.by_city").into());
     l.set_rules_by_area(tr(lang, "rules.by_area").into());

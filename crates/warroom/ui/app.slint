@@ -116,6 +116,7 @@ export global L {
     in-out property <string> pri-low: "";
     in-out property <string> pri-medium: "";
     in-out property <string> rules-announce: "";
+    in-out property <string> rules-event_over_sound: "";
     in-out property <string> rules-areas: "";
     in-out property <string> rules-by-city: "";
     in-out property <string> rules-by-area: "";
@@ -738,6 +739,7 @@ export component AppWindow inherits Window {
     in-out property <bool> rule-focus: true;
     in-out property <bool> rule-sound: true;
     in-out property <bool> rule-announce: false;
+    in-out property <bool> rule-event-over-sound: true;
     in-out property <bool> rule-repeat-ack: false;
     in-out property <string> rule-sound-id: "";
     in-out property <int> rule-sound-idx: 0;
@@ -1467,6 +1469,7 @@ export component AppWindow inherits Window {
                                             Toggle { label: L.rules-nationwide; on <=> root.rule-nationwide; enabled: !root.rule-locked; }
                                             Toggle { label: L.rules-drills; on <=> root.rule-drills; }
                                             Toggle { label: L.rules-announce; on <=> root.rule-announce; }
+                                            Toggle { label: L.rules-event_over_sound; on <=> root.rule-event-over-sound; }
                                         }
                                     }
                                 }

@@ -1770,6 +1770,7 @@ export component AppWindow inherits Window {
                                         height: 64px;
                                         HorizontalLayout {
                                             spacing: Tokens.s2;
+                                            cross-axis-alignment: center;   // buttons sit on the name and length line
                                             if root.my-rename-id != m.id: Text { horizontal-stretch: 1; text: m.name; font-family: Tokens.font; font-size: Tokens.t-body; color: Tokens.text; vertical-alignment: center; horizontal-alignment: Dir.start; overflow: elide; }
                                             if root.my-rename-id == m.id: TextField { horizontal-stretch: 1; text <=> root.my-rename-text; }
                                             Text { text: m.duration; font-family: Tokens.mono; font-size: Tokens.t-small; color: Tokens.text-2; vertical-alignment: center; }
